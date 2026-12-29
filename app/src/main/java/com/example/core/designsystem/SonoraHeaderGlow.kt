@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -123,7 +124,7 @@ fun SonoraMainPageHeader(
                     letterSpacing = (-1.1 + 0.7 * p).sp
                 ),
                 color = tokens.headerTitleColor,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -138,7 +139,7 @@ fun SonoraMainPageHeader(
                 text = subtitle,
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = tokens.headerTitleColor.copy(alpha = (0.72f * (1f - p * 1.2f)).coerceIn(0f, 0.72f)),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp)
             )
@@ -167,3 +168,56 @@ fun SonoraGlowPageFrame(
         content()
     }
 }
+
+/**
+ * Theme-matched vertical scroll shadow placed at the top edge of scrollable lists
+ * so rows appear to glide cleanly beneath the header layer above them.
+ * Zero recompositions per scroll frame — opacity is evaluated strictly inside graphicsLayer.
+ */
+@Composable
+fun SonoraListTopShadow(
+    scrollProgressProvider: () -> Float,
+    modifier: Modifier = Modifier,
+    height: Dp = 28.dp,
+    baseColor: Color = SonoraTheme.tokens.flatBackgroundColor,
+    accentTint: Color = MaterialTheme.colorScheme.primary
+) {
+    val isDark = SonoraTheme.tokens.isDark
+    val brush = remember(baseColor, accentTint, isDark) {
+        val tintMix = if (isDark) 0.16f else 0.12f
+        val topColor = androidx.compose.ui.graphics.lerp(baseColor, accentTint, tintMix)
+        val midColor = androidx.compose.ui.graphics.lerp(baseColor, accentTint, tintMix * 0.5f)
+        Brush.verticalGradient(
+            0.0f to topColor.copy(alpha = if (isDark) 0.94f else 0.90f),
+            0.42f to midColor.copy(alpha = if (isDark) 0.52f else 0.44f),
+            1.0f to Color.Transparent
+        )
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .graphicsLayer {
+                alpha = scrollProgressProvider().coerceIn(0f, 1f)
+            }
+            .then(
+                Modifier.drawWithCache {
+                    onDrawBehind {
+                        drawRect(brush = brush)
+                    }
+                }
+            )
+    )
+}
+
+/**
+ * Convenience helper returning a 0..1 scroll progress provider for [LazyListState]
+ * so top scroll shadows fade in smoothly within the first ~64px of scrolling.
+ */
+fun androidx.compose.foundation.lazy.LazyListState.topShadowProgressProvider(
+    fadeDistancePx: Float = 64f
+): () -> Float = {
+    if (firstVisibleItemIndex > 0) 1f
+    else (firstVisibleItemScrollOffset / fadeDistancePx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+}
+

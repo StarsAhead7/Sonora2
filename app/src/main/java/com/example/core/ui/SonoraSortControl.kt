@@ -1,7 +1,9 @@
 package com.example.core.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -127,18 +129,18 @@ fun SonoraSortPill(
                 properties = PopupProperties(focusable = true)
             ) {
                 val cs = MaterialTheme.colorScheme
-                var popupVisible by remember { mutableStateOf(false) }
-                androidx.compose.runtime.LaunchedEffect(Unit) { popupVisible = true }
+                val popupState = remember { MutableTransitionState(false).apply { targetState = true } }
                 AnimatedVisibility(
-                    visible = popupVisible,
-                    enter = fadeIn() + scaleIn(
-                        initialScale = 0.80f,
+                    visibleState = popupState,
+                    enter = fadeIn(animationSpec = tween(140)) + scaleIn(
+                        initialScale = 0.88f,
                         transformOrigin = TransformOrigin(0.92f, 0f),
-                        animationSpec = motion.expressiveSpring()
+                        animationSpec = motion.snappySpring()
                     ),
-                    exit = fadeOut() + scaleOut(
-                        targetScale = 0.86f,
-                        transformOrigin = TransformOrigin(0.92f, 0f)
+                    exit = fadeOut(animationSpec = tween(110)) + scaleOut(
+                        targetScale = 0.92f,
+                        transformOrigin = TransformOrigin(0.92f, 0f),
+                        animationSpec = tween(110)
                     )
                 ) {
                     Surface(

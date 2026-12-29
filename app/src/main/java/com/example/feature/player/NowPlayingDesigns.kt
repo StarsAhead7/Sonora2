@@ -1,5 +1,6 @@
 package com.example.feature.player
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -13,6 +14,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -63,6 +65,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -420,9 +423,11 @@ private fun TappableTitleArtist(
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(modifier = Modifier.height(4.dp))
+        val reduceMotion = SonoraTheme.tokens.motion.reduceMotion
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = if (!reduceMotion) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
         ) {
             Text(
                 text = item.artist.ifBlank { "Unknown artist" },
@@ -464,7 +469,7 @@ private fun SeekBarBlock(
     val isShowingActiveTrack = displayedItem == null ||
         activeItem == null ||
         displayedItem.instanceId == activeItem.instanceId
-    val dur = (if (isShowingActiveTrack) playback.durationMs else displayedItem?.durationMs ?: playback.durationMs)
+    val dur = (if (isShowingActiveTrack) playback.durationMs else displayedItem.durationMs)
         .coerceAtLeast(1L)
     val effectivePosMs = if (isShowingActiveTrack) playback.positionMs else 0L
     val value = if (seeking) frac else (effectivePosMs.toFloat() / dur).coerceIn(0f, 1f)
@@ -740,15 +745,22 @@ private fun QueueCoverPager(
     val activeTransition = remember(configuredTransition, safeTarget) {
         resolveTrackTransition(configuredTransition, safeTarget)
     }
+    val queueIdentity = queue.firstOrNull()?.instanceId ?: 0L
     val pagerState = rememberPagerState(
         initialPage = safeTarget,
         pageCount = { queue.size.coerceAtLeast(1) }
     )
     var programmaticTarget by remember { mutableIntStateOf(safeTarget) }
+    var lastQueueIdentity by remember { mutableStateOf(queueIdentity) }
     val latestTarget by rememberUpdatedState(safeTarget)
     val latestOnSelect by rememberUpdatedState(stageCtx.onSelectQueueIndex)
     val latestOnDisplayed by rememberUpdatedState(stageCtx.onDisplayedPageChanged)
     val latestOnSettled by rememberUpdatedState(stageCtx.onSettledPageChanged)
+
+    // Pre-allocated discrete rounded shapes for SHAPE_MORPH so graphicsLayer never allocates per frame.
+    val morphShapes = remember {
+        Array(11) { step -> RoundedCornerShape(percent = (step * 5).coerceIn(0, 50)) }
+    }
 
     // Keep title/artist/album/duration synchronized with the visible pager page.
     LaunchedEffect(pagerState) {
@@ -772,30 +784,50 @@ private fun QueueCoverPager(
             }
     }
 
-    // Smooth programmatic Next/Prev transitions with neighbor pre-scroll for jumps > 1.
-    LaunchedEffect(safeTarget, queue.size, reduceMotion) {
+    // Smooth programmatic Next/Prev transitions tailored to the chosen TrackTransitionId.
+    LaunchedEffect(safeTarget, queueIdentity, queue.size, reduceMotion, activeTransition) {
         programmaticTarget = safeTarget
         val current = pagerState.currentPage
+        val queueChanged = queueIdentity != lastQueueIdentity
+        lastQueueIdentity = queueIdentity
         if (current != safeTarget) {
-            if (reduceMotion) {
+            if (reduceMotion || queueChanged || abs(safeTarget - current) > 2) {
                 pagerState.scrollToPage(safeTarget)
+                latestOnDisplayed(safeTarget)
+                latestOnSettled(safeTarget)
             } else {
                 if (abs(safeTarget - current) > 1) {
                     val neighbor = if (safeTarget > current) safeTarget - 1 else safeTarget + 1
                     pagerState.scrollToPage(neighbor.coerceIn(0, queue.lastIndex.coerceAtLeast(0)))
                 }
-                pagerState.animateScrollToPage(
-                    page = safeTarget,
-                    animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing)
-                )
+                val animSpec = when (activeTransition) {
+                    TrackTransitionId.SLIDE, TrackTransitionId.RANDOM ->
+                        spring<Float>(dampingRatio = 0.84f, stiffness = 340f)
+                    TrackTransitionId.CARD_TOSS ->
+                        spring<Float>(dampingRatio = 0.72f, stiffness = 320f)
+                    TrackTransitionId.DISSOLVE ->
+                        tween<Float>(durationMillis = 320, easing = CubicBezierEasing(0.4f, 0.0f, 0.2f, 1.0f))
+                    TrackTransitionId.ZOOM_THROUGH ->
+                        tween<Float>(durationMillis = 340, easing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f))
+                    TrackTransitionId.CUBE ->
+                        tween<Float>(durationMillis = 380, easing = FastOutSlowInEasing)
+                    TrackTransitionId.FLIP ->
+                        tween<Float>(durationMillis = 400, easing = FastOutSlowInEasing)
+                    TrackTransitionId.VINYL_SWAP ->
+                        tween<Float>(durationMillis = 390, easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f))
+                    TrackTransitionId.SHAPE_MORPH ->
+                        tween<Float>(durationMillis = 360, easing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f))
+                }
+                pagerState.animateScrollToPage(page = safeTarget, animationSpec = animSpec)
             }
         }
     }
 
     val flingBehavior = PagerDefaults.flingBehavior(
         state = pagerState,
-        snapPositionalThreshold = 0.25f
+        snapPositionalThreshold = 0.24f
     )
+    val settledIndex by remember { derivedStateOf { pagerState.settledPage } }
 
     HorizontalPager(
         state = pagerState,
@@ -806,7 +838,7 @@ private fun QueueCoverPager(
         modifier = modifier.fillMaxWidth()
     ) { page ->
         val artItem = queue.getOrNull(page) ?: fallbackItem
-        val isActivePage = page == pagerState.currentPage
+        val isActivePage = page == settledIndex
         val effectiveFlip = if (isActivePage) stageCtx.flipMode else CoverFlipMode.NONE
         val effectiveHeart = if (isActivePage) stageCtx.heartBurstCounter else 0
         val effectiveRipple = if (isActivePage) stageCtx.rippleCounter else 0
@@ -822,7 +854,7 @@ private fun QueueCoverPager(
                         .coerceIn(-1f, 1f)
                     val absOffset = abs(pageOffset)
                     val entranceScale = stageCtx.coverEntranceScaleProvider()
-                    cameraDistance = 16f * density
+                    cameraDistance = 18f * density
 
                     if (reduceMotion) {
                         scaleX = entranceScale
@@ -833,69 +865,71 @@ private fun QueueCoverPager(
 
                     when (activeTransition) {
                         TrackTransitionId.SLIDE, TrackTransitionId.RANDOM -> {
-                            val s = lerp(1f, 0.90f, absOffset) * entranceScale
+                            val s = lerp(1f, 0.88f, absOffset) * entranceScale
                             scaleX = s
                             scaleY = s
-                            alpha = 1f
+                            translationX = pageOffset * -12.dp.toPx()
+                            alpha = lerp(1f, 0.82f, absOffset)
                         }
                         TrackTransitionId.CUBE -> {
                             transformOrigin = TransformOrigin(if (pageOffset < 0f) 0f else 1f, 0.5f)
-                            rotationY = pageOffset * -68f
-                            val s = lerp(1f, 0.92f, absOffset) * entranceScale
+                            rotationY = pageOffset * -78f
+                            val s = lerp(1f, 0.90f, absOffset) * entranceScale
+                            scaleX = s
+                            scaleY = s
+                            alpha = lerp(1f, 0.35f, absOffset)
+                        }
+                        TrackTransitionId.FLIP -> {
+                            rotationY = pageOffset * 115f
+                            val s = lerp(1f, 0.82f, absOffset) * entranceScale
+                            scaleX = s
+                            scaleY = s
+                            alpha = if (absOffset > 0.48f) lerp(1f, 0f, (absOffset - 0.48f) * 1.92f) else 1f
+                        }
+                        TrackTransitionId.SHAPE_MORPH -> {
+                            val s = lerp(1f, 0.72f, absOffset) * entranceScale
+                            scaleX = s
+                            scaleY = s
+                            rotationZ = pageOffset * -12f
+                            val step = (absOffset * 10f).toInt().coerceIn(0, 10)
+                            this.shape = if (step > 0) morphShapes[step] else baseArtShape
+                            clip = step > 0
+                            alpha = lerp(1f, 0.52f, absOffset)
+                        }
+                        TrackTransitionId.ZOOM_THROUGH -> {
+                            val s = if (pageOffset >= 0f) {
+                                lerp(1f, 1.32f, absOffset) * entranceScale
+                            } else {
+                                lerp(1f, 0.68f, absOffset) * entranceScale
+                            }
+                            scaleX = s
+                            scaleY = s
+                            translationX = pageOffset * size.width * 0.55f
+                            alpha = lerp(1f, 0.0f, absOffset)
+                        }
+                        TrackTransitionId.CARD_TOSS -> {
+                            rotationZ = pageOffset * -22f
+                            translationY = absOffset * 52.dp.toPx()
+                            val s = lerp(1f, 0.84f, absOffset) * entranceScale
+                            scaleX = s
+                            scaleY = s
+                            alpha = lerp(1f, 0.60f, absOffset)
+                        }
+                        TrackTransitionId.VINYL_SWAP -> {
+                            rotationZ = pageOffset * -65f
+                            translationY = -absOffset * 28.dp.toPx()
+                            val s = lerp(1f, 0.80f, absOffset) * entranceScale
                             scaleX = s
                             scaleY = s
                             alpha = lerp(1f, 0.55f, absOffset)
                         }
-                        TrackTransitionId.FLIP -> {
-                            rotationY = pageOffset * 92f
-                            val s = lerp(1f, 0.86f, absOffset) * entranceScale
-                            scaleX = s
-                            scaleY = s
-                            alpha = if (absOffset > 0.5f) lerp(1f, 0f, (absOffset - 0.5f) * 2f) else 1f
-                        }
-                        TrackTransitionId.SHAPE_MORPH -> {
-                            val s = lerp(1f, 0.78f, absOffset) * entranceScale
-                            scaleX = s
-                            scaleY = s
-                            rotationZ = pageOffset * -8f
-                            val radius = lerp(0f, 120f * density, absOffset)
-                            this.shape = if (absOffset > 0.02f) RoundedCornerShape(radius) else baseArtShape
-                            clip = absOffset > 0.02f
-                            alpha = lerp(1f, 0.65f, absOffset)
-                        }
-                        TrackTransitionId.ZOOM_THROUGH -> {
-                            val s = if (pageOffset >= 0f) {
-                                lerp(1f, 1.18f, absOffset) * entranceScale
-                            } else {
-                                lerp(1f, 0.78f, absOffset) * entranceScale
-                            }
-                            scaleX = s
-                            scaleY = s
-                            alpha = lerp(1f, 0.12f, absOffset)
-                        }
-                        TrackTransitionId.CARD_TOSS -> {
-                            rotationZ = pageOffset * -15f
-                            translationY = absOffset * 38.dp.toPx()
-                            val s = lerp(1f, 0.88f, absOffset) * entranceScale
-                            scaleX = s
-                            scaleY = s
-                            alpha = lerp(1f, 0.75f, absOffset)
-                        }
-                        TrackTransitionId.VINYL_SWAP -> {
-                            rotationZ = pageOffset * -32f
-                            translationY = -absOffset * 20.dp.toPx()
-                            val s = lerp(1f, 0.85f, absOffset) * entranceScale
-                            scaleX = s
-                            scaleY = s
-                            alpha = lerp(1f, 0.80f, absOffset)
-                        }
                         TrackTransitionId.DISSOLVE -> {
-                            // Counter-slide inside graphicsLayer so dissolve feels in-place & silky smooth
-                            translationX = pageOffset * size.width * 0.45f
-                            val s = lerp(1f, 1.05f, absOffset) * entranceScale
+                            // Full counter-slide inside graphicsLayer for a true silky in-place cross-dissolve.
+                            translationX = pageOffset * size.width
+                            val s = lerp(1f, 1.06f, absOffset) * entranceScale
                             scaleX = s
                             scaleY = s
-                            alpha = lerp(1f, 0f, absOffset)
+                            alpha = (1f - absOffset * 1.15f).coerceIn(0f, 1f)
                         }
                     }
                 }

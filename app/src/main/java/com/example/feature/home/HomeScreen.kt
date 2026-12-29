@@ -1,5 +1,6 @@
 package com.example.feature.home
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,9 +41,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -54,13 +60,19 @@ import com.example.R
 import com.example.core.designsystem.LocalSonoraHazeState
 import com.example.core.designsystem.SonoraAmbientParticles
 import com.example.core.designsystem.SonoraExpressiveShapes
+import com.example.core.designsystem.SonoraListTopShadow
+import com.example.core.designsystem.topShadowProgressProvider
 import com.example.core.library.data.ScanStatus
 import com.example.core.library.data.db.LibraryCounts
+import com.example.core.library.data.db.PlaylistSummary
 import com.example.core.library.data.db.TrackEntity
 import com.example.core.library.data.prefs.NavTab
 import com.example.core.library.data.prefs.SonoraSettings
+import com.example.core.ui.AddToPlaylistSheet
 import com.example.core.ui.SonoraEmptyState
+import com.example.core.ui.SonoraSelectionActionBar
 import com.example.core.ui.SonoraTrackRow
+import com.example.core.ui.shareTracks
 import dev.chrisbanes.haze.hazeSource
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -83,9 +95,17 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     initialScrollIndex: Int = 0,
     initialScrollOffset: Int = 0,
-    onSaveScroll: ((Int, Int) -> Unit)? = null
+    onSaveScroll: ((Int, Int) -> Unit)? = null,
+    playlists: List<PlaylistSummary> = emptyList(),
+    onAddTracksToPlaylist: (Long, List<TrackEntity>) -> Unit = { _, _ -> },
+    onCreatePlaylistAndAdd: (String, List<TrackEntity>) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
     val hazeState = LocalSonoraHazeState.current
+    var selectedTrackIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var pendingPlaylistTracks by remember { mutableStateOf<List<TrackEntity>?>(null) }
+    val isSelectionMode = selectedTrackIds.isNotEmpty()
+    BackHandler(enabled = isSelectionMode) { selectedTrackIds = emptySet() }
     val listState = androidx.compose.runtime.remember {
         androidx.compose.foundation.lazy.LazyListState(
             firstVisibleItemIndex = initialScrollIndex,
@@ -170,7 +190,7 @@ fun HomeScreen(
                                 letterSpacing = (-0.8).sp
                             ),
                             color = com.example.core.designsystem.SonoraTheme.tokens.headerTitleColor,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
@@ -178,7 +198,7 @@ fun HomeScreen(
                             else "${greeting.second} • ${counts.trackCount} tracks",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -335,12 +355,24 @@ fun HomeScreen(
                         key = { idx, t -> "home_recent_${t.id}_$idx" },
                         contentType = { _, _ -> "track_row" }
                     ) { idx, track ->
+                        val isSelected = track.id in selectedTrackIds
                         SonoraTrackRow(
                             track = track,
                             index = idx,
                             count = shown.size,
                             isPlaying = track.id == currentTrackId,
-                            onClick = { onPlayFromList(shown, idx) },
+                            isSelectionMode = isSelectionMode,
+                            isSelected = isSelected,
+                            onClick = {
+                                if (isSelectionMode) {
+                                    selectedTrackIds = if (isSelected) selectedTrackIds - track.id else selectedTrackIds + track.id
+                                } else {
+                                    onPlayFromList(shown, idx)
+                                }
+                            },
+                            onLongClick = {
+                                selectedTrackIds = if (isSelected) selectedTrackIds - track.id else selectedTrackIds + track.id
+                            },
                             onPlayNext = { onPlayNext(track) },
                             onAddToQueue = { onAddToQueue(track) }
                         )
@@ -348,6 +380,64 @@ fun HomeScreen(
                 }
             }
         }
+
+        SonoraListTopShadow(
+            scrollProgressProvider = listState.topShadowProgressProvider(72f),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+        )
+
+        val shownRecent = remember(recentlyAdded) { recentlyAdded.take(12) }
+        val selectedTracks = remember(shownRecent, selectedTrackIds) {
+            shownRecent.filter { it.id in selectedTrackIds }
+        }
+        SonoraSelectionActionBar(
+            selectedCount = selectedTrackIds.size,
+            totalCount = shownRecent.size,
+            onClear = { selectedTrackIds = emptySet() },
+            onSelectAll = { selectedTrackIds = shownRecent.mapTo(HashSet()) { it.id } },
+            onPlayNow = {
+                if (selectedTracks.isNotEmpty()) onPlayFromList(selectedTracks, 0)
+                selectedTrackIds = emptySet()
+            },
+            onPlayNext = {
+                selectedTracks.asReversed().forEach { onPlayNext(it) }
+                selectedTrackIds = emptySet()
+            },
+            onAddToQueue = {
+                selectedTracks.forEach { onAddToQueue(it) }
+                selectedTrackIds = emptySet()
+            },
+            onAddToPlaylist = {
+                if (selectedTracks.isNotEmpty()) pendingPlaylistTracks = selectedTracks
+            },
+            onShare = {
+                shareTracks(context, selectedTracks)
+                selectedTrackIds = emptySet()
+            },
+            onRemove = null,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
+    }
+
+    val plTracks = pendingPlaylistTracks
+    if (plTracks != null) {
+        AddToPlaylistSheet(
+            playlists = playlists.filter { !it.isSmart },
+            songCount = plTracks.size,
+            onPickPlaylist = { plId ->
+                onAddTracksToPlaylist(plId, plTracks)
+                pendingPlaylistTracks = null
+                selectedTrackIds = emptySet()
+            },
+            onCreateAndAdd = { name ->
+                onCreatePlaylistAndAdd(name, plTracks)
+                pendingPlaylistTracks = null
+                selectedTrackIds = emptySet()
+            },
+            onDismiss = { pendingPlaylistTracks = null }
+        )
     }
 }
 

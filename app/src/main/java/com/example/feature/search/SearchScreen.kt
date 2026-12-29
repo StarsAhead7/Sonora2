@@ -1,5 +1,6 @@
 package com.example.feature.search
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -25,9 +27,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -35,14 +41,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.designsystem.LocalSonoraHazeState
 import com.example.core.designsystem.SonoraAmbientParticles
+import com.example.core.designsystem.SonoraListTopShadow
+import com.example.core.designsystem.topShadowProgressProvider
+import com.example.core.library.data.db.PlaylistSummary
 import com.example.core.library.data.db.RecentSearchEntity
 import com.example.core.library.data.db.TrackEntity
 import com.example.core.library.sorting.ListSortOption
 import com.example.core.library.sorting.SonoraSorter
 import com.example.core.library.sorting.SortListKeys
+import com.example.core.ui.AddToPlaylistSheet
 import com.example.core.ui.SonoraEmptyState
+import com.example.core.ui.SonoraSelectionActionBar
 import com.example.core.ui.SonoraSortPill
 import com.example.core.ui.SonoraTrackRow
+import com.example.core.ui.shareTracks
 import com.example.ui.SearchUiState
 import dev.chrisbanes.haze.hazeSource
 
@@ -61,9 +73,18 @@ fun SearchScreen(
     onSetSort: (ListSortOption) -> Unit,
     onSaveSearch: (String) -> Unit,
     onDeleteSearch: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    playlists: List<PlaylistSummary> = emptyList(),
+    onAddTracksToPlaylist: (Long, List<TrackEntity>) -> Unit = { _, _ -> },
+    onCreatePlaylistAndAdd: (String, List<TrackEntity>) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
     val hazeState = LocalSonoraHazeState.current
+    val listState = rememberLazyListState()
+    var selectedTrackIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var pendingPlaylistTracks by remember { mutableStateOf<List<TrackEntity>?>(null) }
+    val isSelectionMode = selectedTrackIds.isNotEmpty()
+    BackHandler(enabled = isSelectionMode) { selectedTrackIds = emptySet() }
     val sortedResults = remember(searchState.results, sortOption) {
         SonoraSorter.sortTracks(searchState.results, sortOption)
     }
@@ -178,37 +199,104 @@ fun SearchScreen(
                     )
                 }
                 else -> {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 12.dp,
-                            bottom = bottomPadding
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        itemsIndexed(
-                            items = sortedResults,
-                            key = { idx, t -> "search_${t.id}_$idx" },
-                            contentType = { _, _ -> "track_row" }
-                        ) { idx, track ->
-                            SonoraTrackRow(
-                                track = track,
-                                index = idx,
-                                count = sortedResults.size,
-                                isPlaying = track.id == currentTrackId,
-                                onClick = {
-                                    onSaveSearch(searchState.query)
-                                    onPlayFromList(sortedResults, idx)
-                                },
-                                onPlayNext = { onPlayNext(track) },
-                                onAddToQueue = { onAddToQueue(track) }
-                            )
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 12.dp,
+                                bottom = bottomPadding
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            itemsIndexed(
+                                items = sortedResults,
+                                key = { idx, t -> "search_${t.id}_$idx" },
+                                contentType = { _, _ -> "track_row" }
+                            ) { idx, track ->
+                                val isSelected = track.id in selectedTrackIds
+                                SonoraTrackRow(
+                                    track = track,
+                                    index = idx,
+                                    count = sortedResults.size,
+                                    isPlaying = track.id == currentTrackId,
+                                    isSelectionMode = isSelectionMode,
+                                    isSelected = isSelected,
+                                    onClick = {
+                                        if (isSelectionMode) {
+                                            selectedTrackIds = if (isSelected) selectedTrackIds - track.id else selectedTrackIds + track.id
+                                        } else {
+                                            onSaveSearch(searchState.query)
+                                            onPlayFromList(sortedResults, idx)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        selectedTrackIds = if (isSelected) selectedTrackIds - track.id else selectedTrackIds + track.id
+                                    },
+                                    onPlayNext = { onPlayNext(track) },
+                                    onAddToQueue = { onAddToQueue(track) }
+                                )
+                            }
                         }
+                        SonoraListTopShadow(
+                            scrollProgressProvider = listState.topShadowProgressProvider(),
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
                     }
                 }
             }
         }
+
+        val selectedTracks = remember(sortedResults, selectedTrackIds) {
+            sortedResults.filter { it.id in selectedTrackIds }
+        }
+        SonoraSelectionActionBar(
+            selectedCount = selectedTrackIds.size,
+            totalCount = sortedResults.size,
+            onClear = { selectedTrackIds = emptySet() },
+            onSelectAll = { selectedTrackIds = sortedResults.mapTo(HashSet()) { it.id } },
+            onPlayNow = {
+                if (selectedTracks.isNotEmpty()) onPlayFromList(selectedTracks, 0)
+                selectedTrackIds = emptySet()
+            },
+            onPlayNext = {
+                selectedTracks.asReversed().forEach { onPlayNext(it) }
+                selectedTrackIds = emptySet()
+            },
+            onAddToQueue = {
+                selectedTracks.forEach { onAddToQueue(it) }
+                selectedTrackIds = emptySet()
+            },
+            onAddToPlaylist = {
+                if (selectedTracks.isNotEmpty()) pendingPlaylistTracks = selectedTracks
+            },
+            onShare = {
+                shareTracks(context, selectedTracks)
+                selectedTrackIds = emptySet()
+            },
+            onRemove = null,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
+    }
+
+    val plTracks = pendingPlaylistTracks
+    if (plTracks != null) {
+        AddToPlaylistSheet(
+            playlists = playlists.filter { !it.isSmart },
+            songCount = plTracks.size,
+            onPickPlaylist = { plId ->
+                onAddTracksToPlaylist(plId, plTracks)
+                pendingPlaylistTracks = null
+                selectedTrackIds = emptySet()
+            },
+            onCreateAndAdd = { name ->
+                onCreatePlaylistAndAdd(name, plTracks)
+                pendingPlaylistTracks = null
+                selectedTrackIds = emptySet()
+            },
+            onDismiss = { pendingPlaylistTracks = null }
+        )
     }
 }

@@ -48,6 +48,7 @@ import com.example.core.library.playlists.SmartEvalContext
 import com.example.core.library.playlists.SmartPlaylistEngine
 import com.example.core.library.playlists.SmartPlaylistSpec
 import com.example.core.library.sorting.ListSortOption
+import com.example.core.library.sorting.SongMetadataDisplayConfig
 import com.example.core.library.sorting.SortListKeys
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -196,6 +197,12 @@ class SonoraViewModel @Inject constructor(
         val favFps = states.filter { it.isFavorite }.mapTo(HashSet()) { it.fingerprint }
         tracks.filter { it.fingerprint in favFps }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val personalStatesByFp: StateFlow<Map<String, com.example.core.library.data.db.TrackPersonalStateEntity>> =
+        hub.personalStates
+            .map { states -> states.associateBy { it.fingerprint } }
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     // Pre-indexed off the main thread for O(1) artist pages & latest-song artist pictures!
     val artistIndex: StateFlow<ArtistIndex> = combine(
@@ -713,6 +720,12 @@ class SonoraViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             settingsRepo.updateMultiValueConfig { config }
             libraryRepo.reindexMultiValueRelations(config)
+        }
+    }
+
+    fun updateSongMetadataDisplay(config: SongMetadataDisplayConfig) {
+        viewModelScope.launch {
+            settingsRepo.setSongMetadataDisplay(config)
         }
     }
 

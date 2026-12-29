@@ -70,8 +70,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.designsystem.SonoraExpressiveShapes
+import com.example.core.designsystem.SonoraListTopShadow
 import com.example.core.designsystem.SonoraTheme
 import com.example.core.designsystem.segmentedCardShape
+import com.example.core.designsystem.topShadowProgressProvider
 import com.example.core.library.data.db.PlaylistSummary
 import com.example.core.library.data.db.TrackEntity
 import com.example.core.library.data.prefs.SonoraSettings
@@ -317,9 +319,10 @@ fun PlaylistDetailScreen(
                 }
             }
 
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
                 state = lazyListState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bottomPadding),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -542,6 +545,11 @@ fun PlaylistDetailScreen(
                         }
                     }
                 }
+                }
+                SonoraListTopShadow(
+                    scrollProgressProvider = lazyListState.topShadowProgressProvider(),
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
             }
         }
 

@@ -124,6 +124,7 @@ object ScanDiffEngine {
 
         val existingByUri = existing.associateBy { it.contentUri }
         val existingByFingerprint = existing.groupBy { it.fingerprint }
+        val acceptedUris = accepted.mapTo(HashSet(accepted.size * 2)) { it.contentUri }
         val matchedExistingIds = mutableSetOf<Long>()
 
         val toInsert = mutableListOf<TrackEntity>()
@@ -184,7 +185,7 @@ object ScanDiffEngine {
 
             // Not found by URI — check if it's a moved/renamed file using fingerprint!
             val candidateMoved = existingByFingerprint[rec.fingerprint]
-                ?.firstOrNull { it.id !in matchedExistingIds && it.contentUri !in accepted.mapTo(mutableSetOf()) { a -> a.contentUri } }
+                ?.firstOrNull { it.id !in matchedExistingIds && it.contentUri !in acceptedUris }
 
             if (candidateMoved != null) {
                 matchedExistingIds.add(candidateMoved.id)

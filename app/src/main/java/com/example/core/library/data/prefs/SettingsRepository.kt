@@ -14,6 +14,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.designsystem.ThemeConfig
 import com.example.core.designsystem.ThemeMode
 import com.example.core.library.sorting.ListSortOption
+import com.example.core.library.sorting.SongMetadataDisplayConfig
 import com.example.core.library.sorting.SortListKeys
 import com.example.core.library.tags.MultiValueConfig
 import kotlinx.coroutines.flow.Flow
@@ -253,6 +254,7 @@ data class SonoraSettings(
     val scanSettings: ScanSettings = ScanSettings(),
     val audioPreferences: AudioPreferences = AudioPreferences(),
     val companion: CompanionPreferences = CompanionPreferences(),
+    val songMetadataDisplay: SongMetadataDisplayConfig = SongMetadataDisplayConfig.Default,
     val libraryViewMode: String = "list",
     val librarySortField: String = "title"
 ) {
@@ -276,6 +278,7 @@ class SettingsRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val THEME_CONFIG_JSON = stringPreferencesKey("theme_config_json")
         val MULTI_VALUE_JSON = stringPreferencesKey("multi_value_config_json")
+        val SONG_METADATA_CONFIG_JSON = stringPreferencesKey("song_metadata_config_json")
         val PER_OUTPUT_DSP_JSON = stringPreferencesKey("per_output_dsp_profiles_json")
         val LYRICS_FOLDER_URI = stringPreferencesKey("lyrics_folder_tree_uri")
         val BACKUP_FOLDER_URI = stringPreferencesKey("backup_folder_tree_uri")
@@ -385,6 +388,7 @@ class SettingsRepository(private val context: Context) {
             scanSettings = readScanSettings(prefs),
             audioPreferences = readAudioPreferences(prefs),
             companion = readCompanionPreferences(prefs),
+            songMetadataDisplay = SongMetadataDisplayConfig.fromJson(prefs[Keys.SONG_METADATA_CONFIG_JSON]),
             libraryViewMode = prefs[Keys.LIBRARY_VIEW_MODE] ?: "list",
             librarySortField = prefs[Keys.LIBRARY_SORT_FIELD] ?: "title"
         )
@@ -603,6 +607,12 @@ class SettingsRepository(private val context: Context) {
         context.sonoraDataStore.edit { prefs ->
             val current = MultiValueConfig.fromJson(prefs[Keys.MULTI_VALUE_JSON])
             prefs[Keys.MULTI_VALUE_JSON] = transform(current).toJson()
+        }
+    }
+
+    suspend fun setSongMetadataDisplay(config: SongMetadataDisplayConfig) {
+        context.sonoraDataStore.edit { prefs ->
+            prefs[Keys.SONG_METADATA_CONFIG_JSON] = config.toJson()
         }
     }
 

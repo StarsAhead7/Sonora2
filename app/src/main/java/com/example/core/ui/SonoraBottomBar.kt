@@ -295,7 +295,8 @@ fun SonoraFloatingBottomBar(
                                             text = tab.label,
                                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Black),
                                             color = contentColor,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }

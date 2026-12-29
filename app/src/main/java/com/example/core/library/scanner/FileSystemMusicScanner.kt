@@ -13,9 +13,16 @@ import com.example.core.library.data.prefs.ScanSettings
 import com.example.core.ui.ThumbnailDiskCache
 import com.kyant.taglib.TagLib
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.coroutineContext
 
 data class ExplorerFolderEntry(
@@ -191,83 +198,91 @@ object FileSystemMusicScanner {
         }
 
         val total = discoveredFiles.size
-        val records = ArrayList<ScannedAudioRecord>(total)
         val extRootPrefix = root.absolutePath.trimEnd('/') + "/"
+        val newFilesSync = Collections.synchronizedList(newFilesForMediaScanner)
+        val processedCount = AtomicInteger(0)
+        val semaphore = Semaphore(4)
 
-        discoveredFiles.forEachIndexed { idx, file ->
-            coroutineContext.ensureActive()
-            val path = file.absolutePath
-            val pathKey = normalizePathKey(path)
-            val existing = existingByPath[pathKey]
-            val msHint = mediaStoreHintsByPath[pathKey]
-            if (msHint == null) {
-                newFilesForMediaScanner.add(path)
-            }
-            val folderPath = file.parent ?: ""
-            val displayFolder = ScanSettings.displayRelativePath(folderPath).ifBlank {
-                folderPath.substringAfterLast('/').ifBlank { "Music" }
-            }
-            val folderName = displayFolder.substringAfterLast('/').ifBlank { "Music" }
-            val ext = file.extension.lowercase()
-            val sizeBytes = file.length().coerceAtLeast(0L)
-            val modifiedMs = file.lastModified().coerceAtLeast(0L)
+        val records = coroutineScope {
+            discoveredFiles.map { file ->
+                async(Dispatchers.IO) {
+                    coroutineContext.ensureActive()
+                    val path = file.absolutePath
+                    val pathKey = normalizePathKey(path)
+                    val existing = existingByPath[pathKey]
+                    val msHint = mediaStoreHintsByPath[pathKey]
+                    if (msHint == null) {
+                        newFilesSync.add(path)
+                    }
+                    val folderPath = file.parent ?: ""
+                    val displayFolder = ScanSettings.displayRelativePath(folderPath).ifBlank {
+                        folderPath.substringAfterLast('/').ifBlank { "Music" }
+                    }
+                    val folderName = displayFolder.substringAfterLast('/').ifBlank { "Music" }
+                    val ext = file.extension.lowercase()
+                    val sizeBytes = file.length().coerceAtLeast(0L)
+                    val modifiedMs = file.lastModified().coerceAtLeast(0L)
 
-            // Fast path: unchanged file already indexed cleanly in Room — keep exact record!
-            val unchanged = existing != null &&
-                existing.sizeBytes == sizeBytes &&
-                existing.lastModifiedMs > 0L &&
-                kotlin.math.abs(existing.lastModifiedMs - modifiedMs) < 2_000L &&
-                existing.durationMs > 0L &&
-                existing.artist.isNotBlank()
+                    // Fast path: unchanged file already indexed cleanly in Room — keep exact record!
+                    val unchanged = existing != null &&
+                        existing.sizeBytes == sizeBytes &&
+                        existing.lastModifiedMs > 0L &&
+                        kotlin.math.abs(existing.lastModifiedMs - modifiedMs) < 2_000L &&
+                        existing.durationMs > 0L &&
+                        existing.artist.isNotBlank()
 
-            val record = if (unchanged && existing != null) {
-                ScannedAudioRecord(
-                    contentUri = msHint?.contentUri ?: existing.contentUri,
-                    mediaStoreId = msHint?.mediaStoreId ?: existing.mediaStoreId,
-                    displayName = file.name,
-                    title = existing.title,
-                    artist = existing.artist,
-                    albumArtist = existing.albumArtist,
-                    album = existing.album,
-                    albumId = msHint?.albumId ?: existing.albumId,
-                    genre = existing.genre,
-                    composer = existing.composer,
-                    year = existing.year,
-                    trackNumber = existing.trackNumber,
-                    discNumber = existing.discNumber,
-                    durationMs = existing.durationMs,
-                    sizeBytes = sizeBytes,
-                    mimeType = existing.mimeType,
-                    formatExtension = ext.ifBlank { existing.formatExtension },
-                    bitrateKbps = existing.bitrateKbps,
-                    sampleRateHz = existing.sampleRateHz,
-                    bitDepth = existing.bitDepth,
-                    folderPath = displayFolder,
-                    folderName = folderName,
-                    filePath = path,
-                    dateAddedEpochSec = existing.dateAddedEpochSec,
-                    lastModifiedMs = modifiedMs,
-                    fingerprint = existing.fingerprint,
-                    isUnreadable = false
-                )
-            } else {
-                extractRecordFromFile(
-                    file = file,
-                    ext = ext,
-                    folderPath = displayFolder,
-                    folderName = folderName,
-                    sizeBytes = sizeBytes,
-                    modifiedMs = modifiedMs,
-                    existing = existing,
-                    msHint = msHint,
-                    extRootPrefix = extRootPrefix
-                )
-            }
-            records.add(record)
-            val count = idx + 1
-            if (count == 1 || count == total || count % 25 == 0) {
-                onProgress(ScanProgress(scanned = count, total = total, currentLabel = displayFolder))
-            }
+                    val record = if (unchanged && existing != null) {
+                        ScannedAudioRecord(
+                            contentUri = msHint?.contentUri ?: existing.contentUri,
+                            mediaStoreId = msHint?.mediaStoreId ?: existing.mediaStoreId,
+                            displayName = file.name,
+                            title = existing.title,
+                            artist = existing.artist,
+                            albumArtist = existing.albumArtist,
+                            album = existing.album,
+                            albumId = msHint?.albumId ?: existing.albumId,
+                            genre = existing.genre,
+                            composer = existing.composer,
+                            year = existing.year,
+                            trackNumber = existing.trackNumber,
+                            discNumber = existing.discNumber,
+                            durationMs = existing.durationMs,
+                            sizeBytes = sizeBytes,
+                            mimeType = existing.mimeType,
+                            formatExtension = ext.ifBlank { existing.formatExtension },
+                            bitrateKbps = existing.bitrateKbps,
+                            sampleRateHz = existing.sampleRateHz,
+                            bitDepth = existing.bitDepth,
+                            folderPath = displayFolder,
+                            folderName = folderName,
+                            filePath = path,
+                            dateAddedEpochSec = existing.dateAddedEpochSec,
+                            lastModifiedMs = modifiedMs,
+                            fingerprint = existing.fingerprint,
+                            isUnreadable = false
+                        )
+                    } else {
+                        semaphore.withPermit {
+                            extractRecordFromFile(
+                                file = file,
+                                ext = ext,
+                                folderPath = displayFolder,
+                                folderName = folderName,
+                                sizeBytes = sizeBytes,
+                                modifiedMs = modifiedMs,
+                                existing = existing,
+                                msHint = msHint,
+                                extRootPrefix = extRootPrefix
+                            )
+                        }
+                    }
+                    val count = processedCount.incrementAndGet()
+                    if (count == 1 || count == total || count % 25 == 0) {
+                        onProgress(ScanProgress(scanned = count, total = total, currentLabel = displayFolder))
+                    }
+                    record
+                }
+            }.awaitAll()
         }
 
         if (newFilesForMediaScanner.isNotEmpty()) {

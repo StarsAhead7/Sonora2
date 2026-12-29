@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.AnchoredDraggableState
 import androidx.compose.foundation.gestures.DraggableAnchors
@@ -171,6 +172,7 @@ fun SonoraPlayerOverlay(
     onPlayNextCurrent: (QueueItem) -> Unit = {},
     onAddToQueueCurrent: (QueueItem) -> Unit = {},
     onAddToPlaylistCurrent: (QueueItem) -> Unit = {},
+    onAddToPlaylistQueueItems: (List<QueueItem>) -> Unit = { items -> items.firstOrNull()?.let(onAddToPlaylistCurrent) },
     onDeleteCurrentTrack: (QueueItem) -> Unit = {},
     onSelectNowPlayingDesign: (NowPlayingDesignId) -> Unit = {}
 ) {
@@ -190,15 +192,17 @@ fun SonoraPlayerOverlay(
     val config = tokens.themeConfig
 
     val cacheMap = LocalArtworkCacheMap.current
+    val queueIdentity = playback.queue.firstOrNull()?.instanceId ?: 0L
     var displayedPage by remember { mutableIntStateOf(playback.currentIndex) }
     var settledPage by remember { mutableIntStateOf(playback.currentIndex) }
-    LaunchedEffect(playback.queue.size) {
+    LaunchedEffect(queueIdentity, playback.queue.size, playback.currentIndex) {
         if (playback.queue.isNotEmpty()) {
-            if (displayedPage !in playback.queue.indices) {
-                displayedPage = playback.currentIndex.coerceIn(0, playback.queue.lastIndex)
+            val safeIdx = playback.currentIndex.coerceIn(0, playback.queue.lastIndex)
+            if (displayedPage !in playback.queue.indices || kotlin.math.abs(safeIdx - displayedPage) > 2) {
+                displayedPage = safeIdx
             }
-            if (settledPage !in playback.queue.indices) {
-                settledPage = playback.currentIndex.coerceIn(0, playback.queue.lastIndex)
+            if (settledPage !in playback.queue.indices || kotlin.math.abs(safeIdx - settledPage) > 2) {
+                settledPage = safeIdx
             }
         }
     }
@@ -223,22 +227,7 @@ fun SonoraPlayerOverlay(
         else tokens.accentSeedColor
     }
 
-    // Preload prev/current/next covers at 1080px WebP resolution off the main thread.
-    LaunchedEffect(playback.currentIndex, playback.queue.size, cacheMap.size) {
-        if (playback.queue.isNotEmpty()) {
-            ArtworkPreloader.preloadNeighbors(
-                context = context,
-                items = playback.queue.map { Triple(it.contentUri, it.filePath, it.albumId) },
-                currentIndex = playback.currentIndex,
-                nowPlayingPx = ArtworkDiskCache.COVER_MAX_PX,
-                songIds = playback.queue.map { it.trackId },
-                modifiedTimes = playback.queue.map { it.lastModifiedMs },
-                sizeBytesList = playback.queue.map { it.sizeBytes },
-                cacheMap = cacheMap,
-                fallbackAccent = tokens.accentSeedColor
-            )
-        }
-    }
+    // Neighbor cover preloading is handled once in SonoraPlayerController after the transition settles.
 
     val decay = rememberSplineBasedDecay<Float>()
     val draggableState = remember {
@@ -689,14 +678,16 @@ fun SonoraPlayerOverlay(
                         style = MaterialTheme.typography.titleSmall,
                         color = cs.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (!config.reduceMotion) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
                     )
                     Text(
                         text = currentItem.artist.ifBlank { "Unknown artist" },
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (!config.reduceMotion) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
                     )
                 }
                 val miniPlayInteraction = remember { MutableInteractionSource() }
@@ -776,6 +767,8 @@ fun SonoraPlayerOverlay(
             onMoveItem = onMoveQueueItem,
             onRemoveItem = onRemoveQueueItem,
             onUndo = onUndoQueue,
+            onPlayNextItems = { items -> items.asReversed().forEach { onPlayNextCurrent(it) } },
+            onAddToPlaylistItems = { items -> if (items.isNotEmpty()) onAddToPlaylistQueueItems(items) },
             onDismiss = { showQueueSheet = false }
         )
     }

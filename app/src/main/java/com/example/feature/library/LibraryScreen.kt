@@ -1,5 +1,9 @@
 package com.example.feature.library
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +28,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Edit
@@ -80,9 +85,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.designsystem.LocalSonoraHazeState
 import com.example.core.designsystem.SonoraAmbientParticles
 import com.example.core.designsystem.SonoraExpressiveShapes
+import com.example.core.designsystem.SonoraListTopShadow
 import com.example.core.designsystem.SonoraTheme
 import com.example.core.designsystem.listArtShape
 import com.example.core.designsystem.segmentedCardShape
+import com.example.core.designsystem.topShadowProgressProvider
 import com.example.core.library.data.db.AlbumSummary
 import com.example.core.library.data.db.ArtistSummary
 import com.example.core.library.data.db.FolderSummary
@@ -182,10 +189,19 @@ fun LibraryScreen(
     var playlistToRename by remember { mutableStateOf<PlaylistSummary?>(null) }
     var playlistToDelete by remember { mutableStateOf<PlaylistSummary?>(null) }
     var selectedTrackIds by remember(activeTab) { mutableStateOf<Set<Long>>(emptySet()) }
+    var selectedGroupKeys by remember(activeTab) { mutableStateOf<Set<String>>(emptySet()) }
     var showAddToPlaylistSheet by remember { mutableStateOf(false) }
     var showConfirmUnlike by remember { mutableStateOf(false) }
-    val isSelectionMode = selectedTrackIds.isNotEmpty()
-    BackHandler(enabled = isSelectionMode) { selectedTrackIds = emptySet() }
+    val isGroupTab = activeTab == NavTab.ALBUMS ||
+        activeTab == NavTab.ARTISTS ||
+        activeTab == NavTab.GENRES ||
+        activeTab == NavTab.FOLDERS ||
+        activeTab == NavTab.PLAYLISTS
+    val isSelectionMode = if (isGroupTab) selectedGroupKeys.isNotEmpty() else selectedTrackIds.isNotEmpty()
+    BackHandler(enabled = isSelectionMode) {
+        selectedTrackIds = emptySet()
+        selectedGroupKeys = emptySet()
+    }
 
     val sortListKey = when (activeTab) {
         NavTab.SONGS -> SortListKeys.SONGS
@@ -219,6 +235,7 @@ fun LibraryScreen(
     }
     val resolvedSmartTracks by viewModel.resolvedSmartPlaylistTracks.collectAsStateWithLifecycle()
     val playlistCoverTracks by viewModel.playlistCoverTracks.collectAsStateWithLifecycle()
+    val allPlaylistRefs by viewModel.hub.allPlaylistTrackRefs.collectAsStateWithLifecycle()
     val resolvedPlaylistCounts = remember(playlists, resolvedSmartTracks) {
         playlists.associate { pl ->
             pl.id to if (pl.isSmart) resolvedSmartTracks[pl.id]?.size ?: 0 else pl.trackCount
@@ -347,7 +364,7 @@ fun LibraryScreen(
                             letterSpacing = (-1.0).sp
                         ),
                         color = tokens.headerTitleColor,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -485,11 +502,15 @@ fun LibraryScreen(
                                 ) { idx, album ->
                                     val repTrack = albumRepTrackById[album.albumId]
                                         ?: albumRepTrackByName[album.album.trim().lowercase()]
+                                    val gKey = "alb:${album.albumId ?: -1L}:${album.album.trim().lowercase()}"
+                                    val isSel = gKey in selectedGroupKeys
                                     GroupRowCard(
                                         title = album.album.ifBlank { "Unknown album" },
                                         subtitle = "${album.albumArtist.ifBlank { "Unknown artist" }} • ${album.trackCount} tracks",
                                         index = idx,
                                         count = sortedAlbums.size,
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = isSel,
                                         leading = {
                                             SonoraArtwork(
                                                 contentUri = repTrack?.contentUri,
@@ -505,11 +526,16 @@ fun LibraryScreen(
                                             )
                                         },
                                         onClick = {
-                                            if (onOpenAlbumPage != null && album.album.isNotBlank()) {
+                                            if (isSelectionMode) {
+                                                selectedGroupKeys = if (isSel) selectedGroupKeys - gKey else selectedGroupKeys + gKey
+                                            } else if (onOpenAlbumPage != null && album.album.isNotBlank()) {
                                                 onOpenAlbumPage(album.album)
                                             } else {
                                                 activeDetail = LibraryDetail.Album(album)
                                             }
+                                        },
+                                        onLongClick = {
+                                            selectedGroupKeys = if (isSel) selectedGroupKeys - gKey else selectedGroupKeys + gKey
                                         }
                                     )
                                 }
@@ -526,11 +552,15 @@ fun LibraryScreen(
                                     val artTrack = indexedEntry?.latestArtTrack
                                     val displayTrackCount = indexedEntry?.trackCount ?: artist.trackCount
                                     val displayAlbumCount = indexedEntry?.albumCount ?: artist.albumCount
+                                    val gKey = "art:${cleanName.lowercase()}"
+                                    val isSel = gKey in selectedGroupKeys
                                     GroupRowCard(
                                         title = cleanName,
                                         subtitle = "$displayAlbumCount ${if (displayAlbumCount == 1) "album" else "albums"} • $displayTrackCount ${if (displayTrackCount == 1) "track" else "tracks"}",
                                         index = idx,
                                         count = sortedArtists.size,
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = isSel,
                                         leading = {
                                             SonoraArtwork(
                                                 contentUri = artTrack?.contentUri,
@@ -547,11 +577,16 @@ fun LibraryScreen(
                                             )
                                         },
                                         onClick = {
-                                            if (onOpenArtistPage != null) {
+                                            if (isSelectionMode) {
+                                                selectedGroupKeys = if (isSel) selectedGroupKeys - gKey else selectedGroupKeys + gKey
+                                            } else if (onOpenArtistPage != null) {
                                                 onOpenArtistPage(cleanName)
                                             } else {
                                                 activeDetail = LibraryDetail.Artist(artist)
                                             }
+                                        },
+                                        onLongClick = {
+                                            selectedGroupKeys = if (isSel) selectedGroupKeys - gKey else selectedGroupKeys + gKey
                                         }
                                     )
                                 }
@@ -562,18 +597,27 @@ fun LibraryScreen(
                                     key = { idx, g -> "genre_${g.name}_$idx" },
                                     contentType = { _, _ -> "genre_row" }
                                 ) { idx, genre ->
+                                    val gKey = "gen:${genre.name.trim().lowercase()}"
+                                    val isSel = gKey in selectedGroupKeys
                                     GroupRowCard(
                                         title = genre.name.ifBlank { "Unknown genre" },
                                         subtitle = "${genre.trackCount} tracks",
                                         index = idx,
                                         count = sortedGenres.size,
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = isSel,
                                         leading = { IconBadge(Icons.Rounded.Category) },
                                         onClick = {
-                                            if (onOpenGenrePage != null && genre.name.isNotBlank()) {
+                                            if (isSelectionMode) {
+                                                selectedGroupKeys = if (isSel) selectedGroupKeys - gKey else selectedGroupKeys + gKey
+                                            } else if (onOpenGenrePage != null && genre.name.isNotBlank()) {
                                                 onOpenGenrePage(genre.name)
                                             } else {
                                                 activeDetail = LibraryDetail.Genre(genre)
                                             }
+                                        },
+                                        onLongClick = {
+                                            selectedGroupKeys = if (isSel) selectedGroupKeys - gKey else selectedGroupKeys + gKey
                                         }
                                     )
                                 }
@@ -584,13 +628,26 @@ fun LibraryScreen(
                                     key = { idx, f -> "folder_${f.folderPath}_$idx" },
                                     contentType = { _, _ -> "folder_row" }
                                 ) { idx, folder ->
+                                    val gKey = "fld:${folder.folderPath.trim().lowercase()}"
+                                    val isSel = gKey in selectedGroupKeys
                                     GroupRowCard(
                                         title = folder.folderName,
                                         subtitle = "${folder.trackCount} tracks • ${folder.folderPath}",
                                         index = idx,
                                         count = sortedFolders.size,
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = isSel,
                                         leading = { IconBadge(Icons.Rounded.Folder) },
-                                        onClick = { activeDetail = LibraryDetail.Folder(folder) }
+                                        onClick = {
+                                            if (isSelectionMode) {
+                                                selectedGroupKeys = if (isSel) selectedGroupKeys - gKey else selectedGroupKeys + gKey
+                                            } else {
+                                                activeDetail = LibraryDetail.Folder(folder)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            selectedGroupKeys = if (isSel) selectedGroupKeys - gKey else selectedGroupKeys + gKey
+                                        }
                                     )
                                 }
                             }
@@ -747,13 +804,17 @@ fun LibraryScreen(
                                         val coverTracks = playlistCoverTracks[playlist.id].orEmpty()
                                         val customCover = settings.playlistCoverUris[playlist.id]
                                         val itemKey = "playlist_${playlist.id}"
-                                        ReorderableItem(playlistReorderState, key = itemKey) { isDragging ->
+                                        val plSelKey = "pl:${playlist.id}"
+                                        val isPlSel = plSelKey in selectedGroupKeys
+                                        ReorderableItem(playlistReorderState, key = itemKey, enabled = !isSelectionMode) { isDragging ->
                                             GroupRowCard(
                                                 title = playlist.name,
                                                 subtitle = "${if (playlist.isSmart) "Smart • " else ""}$liveCount ${if (liveCount == 1) "song" else "songs"}",
                                                 index = idx,
                                                 count = sortedPlaylists.size,
                                                 titleWeight = FontWeight.Black,
+                                                isSelectionMode = isSelectionMode,
+                                                isSelected = isPlSel,
                                                 leading = {
                                                     PlaylistCoverArt(
                                                         coverTracks = coverTracks,
@@ -897,11 +958,16 @@ fun LibraryScreen(
                                                     }
                                                 },
                                                 onClick = {
-                                                    if (onOpenPlaylistScreen != null) {
+                                                    if (isSelectionMode) {
+                                                        selectedGroupKeys = if (isPlSel) selectedGroupKeys - plSelKey else selectedGroupKeys + plSelKey
+                                                    } else if (onOpenPlaylistScreen != null) {
                                                         onOpenPlaylistScreen(PlaylistDetailTarget.User(playlist.id))
                                                     } else {
                                                         activeDetail = LibraryDetail.Playlist(playlist)
                                                     }
+                                                },
+                                                onLongClick = {
+                                                    selectedGroupKeys = if (isPlSel) selectedGroupKeys - plSelKey else selectedGroupKeys + plSelKey
                                                 }
                                             )
                                         }
@@ -911,6 +977,11 @@ fun LibraryScreen(
                             NavTab.HOME -> Unit
                         }
                     }
+
+                    SonoraListTopShadow(
+                        scrollProgressProvider = listState.topShadowProgressProvider(),
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
 
                     SonoraFastScroller(
                         listState = listState,
@@ -924,49 +995,172 @@ fun LibraryScreen(
             }
         }
 
-        // Floating multi-select action bar for Songs & Liked tabs
+        // Resolve selected tracks across Songs, Liked, Albums, Artists, Genres, Folders, AND Playlists!
+        val trackByFp = remember(tracks) { tracks.associateBy { it.fingerprint } }
         val selectableList = if (activeTab == NavTab.LIKED) sortedLiked else sortedTracks
-        val selectedTracks = remember(selectedTrackIds, selectableList) {
-            selectableList.filter { it.id in selectedTrackIds }
+        val selectedTracks = remember(
+            activeTab,
+            selectedTrackIds,
+            selectedGroupKeys,
+            selectableList,
+            sortedAlbums,
+            sortedArtists,
+            sortedGenres,
+            sortedFolders,
+            sortedPlaylists,
+            tracks,
+            artistIndex,
+            settings.multiValueConfig,
+            resolvedSmartTracks,
+            allPlaylistRefs,
+            trackByFp
+        ) {
+            when (activeTab) {
+                NavTab.SONGS, NavTab.LIKED -> selectableList.filter { it.id in selectedTrackIds }
+                NavTab.ALBUMS -> {
+                    val result = ArrayList<TrackEntity>()
+                    val seen = HashSet<Long>()
+                    val selectedAlbs = sortedAlbums.filter { "alb:${it.albumId ?: -1L}:${it.album.trim().lowercase()}" in selectedGroupKeys }
+                    val albIds = selectedAlbs.mapNotNull { it.albumId }.toHashSet()
+                    val albNames = selectedAlbs.map { it.album.trim().lowercase() }.toHashSet()
+                    for (t in tracks) {
+                        val matchId = t.albumId != null && t.albumId in albIds
+                        val matchName = t.album.trim().lowercase() in albNames
+                        if ((matchId || matchName) && seen.add(t.id)) result.add(t)
+                    }
+                    result
+                }
+                NavTab.ARTISTS -> {
+                    val result = ArrayList<TrackEntity>()
+                    val seen = HashSet<Long>()
+                    for (a in sortedArtists) {
+                        val cleanName = a.name.takeIf { it.isNotBlank() && !it.all(Char::isDigit) } ?: "Unknown artist"
+                        if ("art:${cleanName.lowercase()}" !in selectedGroupKeys) continue
+                        val list = artistIndex.lookup(cleanName, settings.multiValueConfig)?.tracks
+                            ?: tracks.filter {
+                                MultiValueSplitter.split(it.artist, settings.multiValueConfig)
+                                    .any { part -> part.equals(cleanName, ignoreCase = true) }
+                            }
+                        for (t in list) if (seen.add(t.id)) result.add(t)
+                    }
+                    result
+                }
+                NavTab.GENRES -> {
+                    val result = ArrayList<TrackEntity>()
+                    val seen = HashSet<Long>()
+                    for (g in sortedGenres) {
+                        if ("gen:${g.name.trim().lowercase()}" !in selectedGroupKeys) continue
+                        val list = artistIndex.lookupGenre(g.name, settings.multiValueConfig)
+                            ?: tracks.filter {
+                                MultiValueSplitter.split(it.genre, settings.multiValueConfig)
+                                    .any { part -> part.equals(g.name.trim(), ignoreCase = true) }
+                            }
+                        for (t in list) if (seen.add(t.id)) result.add(t)
+                    }
+                    result
+                }
+                NavTab.FOLDERS -> {
+                    val folderSet = sortedFolders
+                        .filter { "fld:${it.folderPath.trim().lowercase()}" in selectedGroupKeys }
+                        .map { it.folderPath.trim().lowercase() }
+                        .toHashSet()
+                    tracks.filter { it.folderPath.trim().lowercase() in folderSet }
+                }
+                NavTab.PLAYLISTS -> {
+                    val refsByPl = allPlaylistRefs.groupBy { it.playlistId }
+                    val result = ArrayList<TrackEntity>()
+                    val seen = HashSet<Long>()
+                    for (pl in sortedPlaylists) {
+                        if ("pl:${pl.id}" !in selectedGroupKeys) continue
+                        val list = if (pl.isSmart) {
+                            resolvedSmartTracks[pl.id].orEmpty()
+                        } else {
+                            refsByPl[pl.id].orEmpty().sortedBy { it.position }.mapNotNull { trackByFp[it.fingerprint] }
+                        }
+                        for (t in list) if (seen.add(t.id)) result.add(t)
+                    }
+                    result
+                }
+                NavTab.HOME -> emptyList()
+            }
+        }
+        val selectedUiCount = if (isGroupTab) selectedGroupKeys.size else selectedTracks.size
+        val totalUiCount = when (activeTab) {
+            NavTab.ALBUMS -> sortedAlbums.size
+            NavTab.ARTISTS -> sortedArtists.size
+            NavTab.GENRES -> sortedGenres.size
+            NavTab.FOLDERS -> sortedFolders.size
+            NavTab.PLAYLISTS -> sortedPlaylists.size
+            else -> selectableList.size
+        }
+        val clearSelection: () -> Unit = {
+            selectedTrackIds = emptySet()
+            selectedGroupKeys = emptySet()
         }
         val allFavSelected = selectedTracks.isNotEmpty() && selectedTracks.all { it.fingerprint in favoriteFps }
         SonoraSelectionActionBar(
-            selectedCount = selectedTracks.size,
-            totalCount = selectableList.size,
-            onClear = { selectedTrackIds = emptySet() },
-            onSelectAll = { selectedTrackIds = selectableList.mapTo(HashSet()) { it.id } },
+            selectedCount = selectedUiCount,
+            totalCount = totalUiCount,
+            onClear = clearSelection,
+            onSelectAll = {
+                when (activeTab) {
+                    NavTab.ALBUMS -> selectedGroupKeys = sortedAlbums.mapTo(HashSet()) { "alb:${it.albumId ?: -1L}:${it.album.trim().lowercase()}" }
+                    NavTab.ARTISTS -> selectedGroupKeys = sortedArtists.mapTo(HashSet()) { a ->
+                        val clean = a.name.takeIf { it.isNotBlank() && !it.all(Char::isDigit) } ?: "Unknown artist"
+                        "art:${clean.lowercase()}"
+                    }
+                    NavTab.GENRES -> selectedGroupKeys = sortedGenres.mapTo(HashSet()) { "gen:${it.name.trim().lowercase()}" }
+                    NavTab.FOLDERS -> selectedGroupKeys = sortedFolders.mapTo(HashSet()) { "fld:${it.folderPath.trim().lowercase()}" }
+                    NavTab.PLAYLISTS -> selectedGroupKeys = sortedPlaylists.mapTo(HashSet()) { "pl:${it.id}" }
+                    else -> selectedTrackIds = selectableList.mapTo(HashSet()) { it.id }
+                }
+            },
             onPlayNow = {
                 if (selectedTracks.isNotEmpty()) {
                     onPlayFromList(selectedTracks, 0)
-                    selectedTrackIds = emptySet()
+                    clearSelection()
                 }
             },
             onPlayNext = {
-                viewModel.playNextBatch(selectedTracks)
-                selectedTrackIds = emptySet()
+                if (selectedTracks.isNotEmpty()) viewModel.playNextBatch(selectedTracks)
+                clearSelection()
             },
             onAddToQueue = {
-                viewModel.addToQueueBatch(selectedTracks)
-                selectedTrackIds = emptySet()
+                if (selectedTracks.isNotEmpty()) viewModel.addToQueueBatch(selectedTracks)
+                clearSelection()
             },
-            onAddToPlaylist = { showAddToPlaylistSheet = true },
-            onToggleFavorite = {
-                viewModel.hub.setFavoriteBatch(selectedTracks.map { it.fingerprint }, !allFavSelected)
-                selectedTrackIds = emptySet()
-            },
+            onAddToPlaylist = if (selectedTracks.isNotEmpty() || isGroupTab) { { showAddToPlaylistSheet = true } } else null,
+            onToggleFavorite = if (selectedTracks.isNotEmpty()) {
+                {
+                    viewModel.hub.setFavoriteBatch(selectedTracks.map { it.fingerprint }, !allFavSelected)
+                    clearSelection()
+                }
+            } else null,
             favoriteLabel = if (allFavSelected) "Unfavorite" else "Favorite",
             isAllFavorited = allFavSelected,
-            onEditTags = {
-                val chosen = selectedTracks
-                selectedTrackIds = emptySet()
-                onOpenTagEditor(chosen)
-            },
+            onEditTags = if (selectedTracks.isNotEmpty()) {
+                {
+                    val chosen = selectedTracks
+                    clearSelection()
+                    onOpenTagEditor(chosen)
+                }
+            } else null,
             onShare = {
-                shareTracks(context, selectedTracks)
-                selectedTrackIds = emptySet()
+                if (selectedTracks.isNotEmpty()) shareTracks(context, selectedTracks)
+                clearSelection()
             },
-            onRemove = if (activeTab == NavTab.LIKED) { { showConfirmUnlike = true } } else null,
-            removeLabel = "Unlike",
+            onRemove = when (activeTab) {
+                NavTab.LIKED -> { { showConfirmUnlike = true } }
+                NavTab.PLAYLISTS -> {
+                    {
+                        val idsToDelete = sortedPlaylists.filter { "pl:${it.id}" in selectedGroupKeys }.map { it.id }
+                        idsToDelete.forEach { onDeletePlaylist(it) }
+                        clearSelection()
+                    }
+                }
+                else -> null
+            },
+            removeLabel = if (activeTab == NavTab.PLAYLISTS) "Delete" else "Unlike",
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = (bottomPadding - 8.dp).coerceAtLeast(16.dp))
@@ -974,18 +1168,69 @@ fun LibraryScreen(
     }
 
     if (showAddToPlaylistSheet) {
-        val selectableList = if (activeTab == NavTab.LIKED) sortedLiked else sortedTracks
-        val chosen = selectableList.filter { it.id in selectedTrackIds }
+        val trackByFpSheet = remember(tracks) { tracks.associateBy { it.fingerprint } }
+        val chosen = when (activeTab) {
+            NavTab.SONGS, NavTab.LIKED -> (if (activeTab == NavTab.LIKED) sortedLiked else sortedTracks).filter { it.id in selectedTrackIds }
+            NavTab.ALBUMS -> {
+                val selectedAlbs = sortedAlbums.filter { "alb:${it.albumId ?: -1L}:${it.album.trim().lowercase()}" in selectedGroupKeys }
+                val albIds = selectedAlbs.mapNotNull { it.albumId }.toHashSet()
+                val albNames = selectedAlbs.map { it.album.trim().lowercase() }.toHashSet()
+                tracks.filter { (it.albumId != null && it.albumId in albIds) || it.album.trim().lowercase() in albNames }
+            }
+            NavTab.ARTISTS -> {
+                val seen = HashSet<Long>()
+                buildList {
+                    for (a in sortedArtists) {
+                        val cleanName = a.name.takeIf { it.isNotBlank() && !it.all(Char::isDigit) } ?: "Unknown artist"
+                        if ("art:${cleanName.lowercase()}" !in selectedGroupKeys) continue
+                        val list = artistIndex.lookup(cleanName, settings.multiValueConfig)?.tracks.orEmpty()
+                        for (t in list) if (seen.add(t.id)) add(t)
+                    }
+                }
+            }
+            NavTab.GENRES -> {
+                val seen = HashSet<Long>()
+                buildList {
+                    for (g in sortedGenres) {
+                        if ("gen:${g.name.trim().lowercase()}" !in selectedGroupKeys) continue
+                        val list = artistIndex.lookupGenre(g.name, settings.multiValueConfig).orEmpty()
+                        for (t in list) if (seen.add(t.id)) add(t)
+                    }
+                }
+            }
+            NavTab.FOLDERS -> {
+                val folderSet = sortedFolders
+                    .filter { "fld:${it.folderPath.trim().lowercase()}" in selectedGroupKeys }
+                    .map { it.folderPath.trim().lowercase() }
+                    .toHashSet()
+                tracks.filter { it.folderPath.trim().lowercase() in folderSet }
+            }
+            NavTab.PLAYLISTS -> {
+                val refsByPl = allPlaylistRefs.groupBy { it.playlistId }
+                val seen = HashSet<Long>()
+                buildList {
+                    for (pl in sortedPlaylists) {
+                        if ("pl:${pl.id}" !in selectedGroupKeys) continue
+                        val list = if (pl.isSmart) resolvedSmartTracks[pl.id].orEmpty()
+                        else refsByPl[pl.id].orEmpty().sortedBy { it.position }.mapNotNull { trackByFpSheet[it.fingerprint] }
+                        for (t in list) if (seen.add(t.id)) add(t)
+                    }
+                }
+            }
+            NavTab.HOME -> emptyList()
+        }
         AddToPlaylistSheet(
             playlists = playlists,
             songCount = chosen.size,
             onPickPlaylist = { plId ->
-                viewModel.hub.addTracksToPlaylist(plId, chosen)
+                if (chosen.isNotEmpty()) viewModel.hub.addTracksToPlaylist(plId, chosen)
                 selectedTrackIds = emptySet()
+                selectedGroupKeys = emptySet()
             },
             onCreateAndAdd = { newName ->
-                viewModel.hub.createPlaylistAndAddTracks(newName, chosen)
+                if (chosen.isNotEmpty()) viewModel.hub.createPlaylistAndAddTracks(newName, chosen)
                 selectedTrackIds = emptySet()
+                selectedGroupKeys = emptySet()
             },
             onDismiss = { showAddToPlaylistSheet = false }
         )
@@ -1128,6 +1373,7 @@ private fun IconBadge(icon: androidx.compose.ui.graphics.vector.ImageVector) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GroupRowCard(
     title: String,
@@ -1136,16 +1382,31 @@ private fun GroupRowCard(
     count: Int,
     leading: @Composable () -> Unit,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
     titleWeight: FontWeight? = null,
     trailing: (@Composable () -> Unit)? = null
 ) {
+    val haptic = LocalHapticFeedback.current
+    val cs = MaterialTheme.colorScheme
+    val shape = segmentedCardShape(index, count, outerCorner = 24.dp, innerCorner = 8.dp)
     Surface(
-        shape = segmentedCardShape(index, count, outerCorner = 24.dp, innerCorner = 8.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        onClick = onClick,
+        shape = shape,
+        color = if (isSelected) cs.secondaryContainer else cs.surfaceContainerLow,
+        border = if (isSelected) BorderStroke(1.5.dp, cs.primary) else null,
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 72.dp)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick?.let { action ->
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        action()
+                    }
+                }
+            )
     ) {
         Row(
             modifier = Modifier
@@ -1154,25 +1415,64 @@ private fun GroupRowCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            leading()
+            Box {
+                leading()
+                if (isSelected) {
+                    Surface(
+                        shape = CircleShape,
+                        color = cs.primary,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(22.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Selected",
+                                tint = cs.onPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = title,
                     style = if (titleWeight != null) MaterialTheme.typography.titleMedium.copy(fontWeight = titleWeight)
                     else MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    color = if (isSelected) cs.onSecondaryContainer else cs.onSurface,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    color = if (isSelected) cs.onSecondaryContainer.copy(alpha = 0.8f) else cs.onSurfaceVariant,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            trailing?.invoke()
+            if (!isSelectionMode) {
+                trailing?.invoke()
+            } else {
+                Surface(
+                    shape = CircleShape,
+                    color = if (isSelected) cs.primary else cs.surfaceContainerHighest,
+                    modifier = Modifier.size(24.dp)
+                ) {
+                    if (isSelected) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = cs.onPrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1522,7 +1822,7 @@ private fun SystemPlaylistCard(
                     text = title,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black),
                     color = contentColor,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(

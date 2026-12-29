@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.LinearScale
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -69,6 +70,7 @@ import com.example.core.designsystem.segmentedCardShape
 import com.example.core.library.data.prefs.AudioPreferences
 import com.example.core.library.data.prefs.HeadphoneBehavior
 import com.example.core.library.data.prefs.SonoraSettings
+import com.example.core.library.sorting.SongMetadataDisplayConfig
 import com.example.core.library.tags.MultiValueConfig
 import java.text.DateFormat
 import java.util.Date
@@ -96,6 +98,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onUpdateThemeConfig: ((ThemeConfig) -> ThemeConfig) -> Unit = {},
     onUpdateMultiValueConfig: (MultiValueConfig) -> Unit = {},
+    onUpdateSongMetadataDisplay: (SongMetadataDisplayConfig) -> Unit = {},
     backupStatusMessage: String? = null,
     onSelectBackupFolder: (String) -> Unit = {},
     onSetAutoBackupEnabled: (Boolean) -> Unit = {},
@@ -118,6 +121,7 @@ fun SettingsScreen(
     var showProgressBarsSheet by remember { mutableStateOf(false) }
     var showGesturesSheet by remember { mutableStateOf(false) }
     var showMultiValueSheet by remember { mutableStateOf(false) }
+    var showSongMetadataSheet by remember { mutableStateOf(false) }
 
     val backupFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -277,16 +281,25 @@ fun SettingsScreen(
                             subtitle = "${settings.scanSettings.folderMode.label} • ${settings.scanSettings.selectedFolders.size} selected",
                             icon = Icons.Rounded.Folder,
                             index = 0,
-                            count = 7,
+                            count = 8,
                             onClick = onOpenFolders,
                             testTag = "settings_folders_row"
+                        )
+                        SettingsActionRow(
+                            title = "Song card info & tags",
+                            subtitle = "${settings.songMetadataDisplay.nextToTitle.size} beside title • ${settings.songMetadataDisplay.underTitle.size} under title",
+                            icon = Icons.Rounded.Label,
+                            index = 1,
+                            count = 8,
+                            onClick = { showSongMetadataSheet = true },
+                            testTag = "settings_song_metadata_row"
                         )
                         SettingsActionRow(
                             title = "Multi-value splitting",
                             subtitle = if (settings.multiValueConfig.enabled) "${settings.multiValueConfig.separators.size} separators • ${settings.multiValueConfig.exceptions.size} exceptions" else "Disabled",
                             icon = Icons.Rounded.Tune,
-                            index = 1,
-                            count = 7,
+                            index = 2,
+                            count = 8,
                             onClick = { showMultiValueSheet = true },
                             testTag = "settings_multivalue_row"
                         )
@@ -295,19 +308,19 @@ fun SettingsScreen(
                             subtitle = "Skip call logs and voice recorder folders",
                             checked = settings.scanSettings.hideRecordings,
                             onCheckedChange = onSetHideRecordings,
-                            index = 2,
-                            count = 7
+                            index = 3,
+                            count = 8
                         )
                         SettingsSwitchRow(
                             title = "Hide short clips",
                             subtitle = "Ignore clips shorter than ${settings.scanSettings.minDurationSeconds}s",
                             checked = settings.scanSettings.hideShortClips,
                             onCheckedChange = onSetHideShortClips,
-                            index = 3,
-                            count = 7
+                            index = 4,
+                            count = 8
                         )
                         Surface(
-                            shape = segmentedCardShape(4, 7, outerCorner = 24.dp, innerCorner = 8.dp),
+                            shape = segmentedCardShape(5, 8, outerCorner = 24.dp, innerCorner = 8.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -340,7 +353,7 @@ fun SettingsScreen(
                             }
                         }
                         Surface(
-                            shape = segmentedCardShape(5, 7, outerCorner = 24.dp, innerCorner = 8.dp),
+                            shape = segmentedCardShape(6, 8, outerCorner = 24.dp, innerCorner = 8.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -376,8 +389,8 @@ fun SettingsScreen(
                             title = "Rescan library",
                             subtitle = "Check device storage for added or removed tracks",
                             icon = Icons.Rounded.Refresh,
-                            index = 6,
-                            count = 7,
+                            index = 7,
+                            count = 8,
                             onClick = onRescanLibrary,
                             testTag = "settings_rescan_row"
                         )
@@ -650,6 +663,13 @@ fun SettingsScreen(
             onUpdate = onUpdateMultiValueConfig,
             onRescan = onRescanLibrary,
             onDismiss = { showMultiValueSheet = false }
+        )
+    }
+    if (showSongMetadataSheet) {
+        SongMetadataStudioSheet(
+            config = settings.songMetadataDisplay,
+            onUpdateConfig = onUpdateSongMetadataDisplay,
+            onDismiss = { showSongMetadataSheet = false }
         )
     }
 }

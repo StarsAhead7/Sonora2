@@ -13,6 +13,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -23,6 +24,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -75,6 +78,8 @@ import androidx.core.content.ContextCompat
 import com.example.core.designsystem.SonoraExpressiveShapes
 import com.example.core.designsystem.SonoraTheme
 import com.example.core.library.data.db.TrackEntity
+import com.example.core.library.sorting.LocalPersonalStatesByFp
+import com.example.core.library.sorting.LocalSongMetadataDisplayConfig
 import com.example.core.library.sorting.subtitleLine
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -202,7 +207,7 @@ fun Modifier.squishyPress(
  * - Overflow menu inside a tonal pill (>= 48dp touch target)
  * - ZERO MP3 clutter badges, ZERO stagger delays on scroll.
  */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun SonoraTrackRow(
     track: TrackEntity,
@@ -332,24 +337,102 @@ fun SonoraTrackRow(
                 }
             }
 
+            val metadataConfig = LocalSongMetadataDisplayConfig.current
+            val personalStates = LocalPersonalStatesByFp.current
+            val personalState = personalStates[track.fingerprint]
+            val nextBadges = remember(metadataConfig, track.id, track.year, track.album, track.artist, track.genre, track.durationMs, track.trackNumber, track.folderName, track.formatExtension, track.sampleRateHz, track.bitrateKbps, track.bitDepth, personalState) {
+                metadataConfig.formatNextToTitleBadges(track, personalState)
+            }
+            val underLine = remember(metadataConfig, track.id, track.year, track.album, track.artist, track.genre, track.durationMs, track.trackNumber, track.folderName, track.formatExtension, track.sampleRateHz, track.bitrateKbps, track.bitDepth, personalState) {
+                metadataConfig.formatUnderTitleLine(track, personalState)
+            }
+            val badgeBg = when {
+                isSelected -> cs.primary.copy(alpha = 0.16f)
+                isPlaying -> cs.primary.copy(alpha = 0.20f)
+                else -> cs.surfaceContainerHighest.copy(alpha = 0.90f)
+            }
+            val badgeFg = when {
+                isSelected -> cs.onSecondaryContainer
+                isPlaying -> cs.onPrimaryContainer
+                else -> cs.onSurfaceVariant
+            }
+
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Text(
-                    text = track.title.ifBlank { track.displayName },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = titleColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = track.subtitleLine,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = subtitleColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = track.title.ifBlank { track.displayName },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = titleColor,
+                        maxLines = if (isPlaying && !motion.reduceMotion) 1 else 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = nextBadges.isNotEmpty())
+                            .then(
+                                if (isPlaying && !motion.reduceMotion) Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+                                else Modifier
+                            )
+                    )
+                    if (nextBadges.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            nextBadges.take(3).forEach { badge ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = badgeBg
+                                ) {
+                                    Text(
+                                        text = badge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = badgeFg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (nextBadges.size > 3) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        nextBadges.drop(3).forEach { badge ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = badgeBg
+                            ) {
+                                Text(
+                                    text = badge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = badgeFg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (underLine.isNotBlank()) {
+                    Text(
+                        text = underLine,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = subtitleColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             if (isSelectionMode) {

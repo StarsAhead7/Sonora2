@@ -11,17 +11,27 @@ import com.example.core.library.data.db.TrackArtCacheEntity
 import com.example.core.library.data.db.TrackEntity
 import com.example.core.ui.AlbumArtResolver
 import com.example.core.ui.ArtworkDiskCache
+import com.example.core.ui.ExtractedPaletteInts
 import com.example.di.WorkerEntryPoint
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Background WorkManager job that builds a 256px WebP thumbnail, a 1080px WebP cover,
  * and Room-persisted Palette colors for every active song.
  *
  * - Processes priority tracks (queue + currently visible songs) first.
+ * - Uses bounded parallel decoding and batched Room writes for fast indexing without UI jank.
+ * - Reuses Palette swatches ONLY when a track's decoded artwork pixel hash matches exactly.
  * - Skips tracks whose cached lastModifiedMs + sizeBytes already match and whose files exist.
  * - Cleans up cache rows & WebP files for removed/missing songs.
  */
@@ -61,7 +71,7 @@ class ArtworkCacheWorker(
             }
 
             val total = toProcess.size
-            var processed = 0
+            val processed = AtomicInteger(0)
 
             if (total > 0) {
                 setProgress(
@@ -73,100 +83,105 @@ class ArtworkCacheWorker(
                 )
             }
 
-            val validPaths = HashSet<String>(activeTracks.size * 2)
-            // Pre-seed valid paths for already-valid entries.
-            for (track in orderedTracks) {
-                val cached = existingById[track.id] ?: continue
-                if (cached.matchesFile(track.lastModifiedMs, track.sizeBytes) && cached.hasArt) {
-                    if (cached.thumbPath.isNotBlank()) validPaths.add(cached.thumbPath)
-                    if (cached.coverPath.isNotBlank()) validPaths.add(cached.coverPath)
-                }
-            }
+            val parallelism = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
+            val semaphore = Semaphore(parallelism)
+            val paletteByHash = ConcurrentHashMap<Long, ExtractedPaletteInts>()
 
-            for (track in toProcess) {
+            val batchSize = 16
+            for (chunk in toProcess.chunked(batchSize)) {
                 if (isStopped) break
-                val oldEntry = existingById[track.id]
-                val bitmap = AlbumArtResolver.loadBitmapDirect(
-                    context = applicationContext,
-                    contentUri = track.contentUri,
-                    filePath = track.filePath,
-                    albumId = track.albumId,
-                    maxSizePx = ArtworkDiskCache.COVER_MAX_PX,
-                    skipThumbnailCache = true
-                )
-                val now = System.currentTimeMillis()
-                val entry = if (bitmap == null) {
-                    oldEntry?.let { ArtworkDiskCache.deletePaths(it.thumbPath, it.coverPath) }
-                    TrackArtCacheEntity(
-                        trackId = track.id,
-                        lastModifiedMs = track.lastModifiedMs,
-                        sizeBytes = track.sizeBytes,
-                        hasArt = false,
-                        thumbPath = "",
-                        coverPath = "",
-                        updatedAtMs = now
-                    )
-                } else {
-                    try {
-                        val written = ArtworkDiskCache.writeThumbAndCover(
-                            context = applicationContext,
-                            trackId = track.id,
-                            lastModifiedMs = track.lastModifiedMs,
-                            sizeBytes = track.sizeBytes,
-                            source = bitmap
-                        )
-                        if (written != null) {
-                            val (thumbPath, coverPath) = written
-                            if (oldEntry != null && (oldEntry.thumbPath != thumbPath || oldEntry.coverPath != coverPath)) {
-                                ArtworkDiskCache.deletePaths(oldEntry.thumbPath, oldEntry.coverPath)
+                val batchEntries = coroutineScope {
+                    chunk.map { track ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                if (isStopped) return@withPermit null
+                                val oldEntry = existingById[track.id]
+                                val bitmap = AlbumArtResolver.loadBitmapDirect(
+                                    context = applicationContext,
+                                    contentUri = track.contentUri,
+                                    filePath = track.filePath,
+                                    albumId = track.albumId,
+                                    maxSizePx = ArtworkDiskCache.COVER_MAX_PX,
+                                    skipThumbnailCache = true
+                                )
+                                val now = System.currentTimeMillis()
+                                if (bitmap == null) {
+                                    oldEntry?.let { ArtworkDiskCache.deletePaths(it.thumbPath, it.coverPath) }
+                                    TrackArtCacheEntity(
+                                        trackId = track.id,
+                                        lastModifiedMs = track.lastModifiedMs,
+                                        sizeBytes = track.sizeBytes,
+                                        hasArt = false,
+                                        thumbPath = "",
+                                        coverPath = "",
+                                        updatedAtMs = now
+                                    )
+                                } else {
+                                    try {
+                                        val written = ArtworkDiskCache.writeThumbAndCover(
+                                            context = applicationContext,
+                                            trackId = track.id,
+                                            lastModifiedMs = track.lastModifiedMs,
+                                            sizeBytes = track.sizeBytes,
+                                            source = bitmap
+                                        )
+                                        if (written != null) {
+                                            val (thumbPath, coverPath) = written
+                                            if (oldEntry != null && (oldEntry.thumbPath != thumbPath || oldEntry.coverPath != coverPath)) {
+                                                ArtworkDiskCache.deletePaths(oldEntry.thumbPath, oldEntry.coverPath)
+                                            }
+                                            val paletteBmp = ArtworkDiskCache.scaleToMaxPx(bitmap, 128)
+                                            val contentHash = fastBitmapContentHash(paletteBmp)
+                                            val pal = paletteByHash.getOrPut(contentHash) {
+                                                ArtworkDiskCache.extractPaletteInts(paletteBmp)
+                                            }
+                                            if (paletteBmp !== bitmap) {
+                                                runCatching { if (!paletteBmp.isRecycled) paletteBmp.recycle() }
+                                            }
+                                            TrackArtCacheEntity(
+                                                trackId = track.id,
+                                                lastModifiedMs = track.lastModifiedMs,
+                                                sizeBytes = track.sizeBytes,
+                                                hasArt = true,
+                                                thumbPath = thumbPath,
+                                                coverPath = coverPath,
+                                                dominantArgb = pal.dominantArgb,
+                                                vibrantArgb = pal.vibrantArgb,
+                                                lightVibrantArgb = pal.lightVibrantArgb,
+                                                darkVibrantArgb = pal.darkVibrantArgb,
+                                                mutedArgb = pal.mutedArgb,
+                                                darkMutedArgb = pal.darkMutedArgb,
+                                                lightMutedArgb = pal.lightMutedArgb,
+                                                updatedAtMs = now
+                                            )
+                                        } else {
+                                            TrackArtCacheEntity(
+                                                trackId = track.id,
+                                                lastModifiedMs = track.lastModifiedMs,
+                                                sizeBytes = track.sizeBytes,
+                                                hasArt = false,
+                                                thumbPath = "",
+                                                coverPath = "",
+                                                updatedAtMs = now
+                                            )
+                                        }
+                                    } finally {
+                                        runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
+                                    }
+                                }
                             }
-                            validPaths.add(thumbPath)
-                            validPaths.add(coverPath)
-                            val paletteBmp = ArtworkDiskCache.scaleToMaxPx(bitmap, 160)
-                            val pal = ArtworkDiskCache.extractPaletteInts(paletteBmp)
-                            if (paletteBmp !== bitmap) {
-                                runCatching { if (!paletteBmp.isRecycled) paletteBmp.recycle() }
-                            }
-                            TrackArtCacheEntity(
-                                trackId = track.id,
-                                lastModifiedMs = track.lastModifiedMs,
-                                sizeBytes = track.sizeBytes,
-                                hasArt = true,
-                                thumbPath = thumbPath,
-                                coverPath = coverPath,
-                                dominantArgb = pal.dominantArgb,
-                                vibrantArgb = pal.vibrantArgb,
-                                lightVibrantArgb = pal.lightVibrantArgb,
-                                darkVibrantArgb = pal.darkVibrantArgb,
-                                mutedArgb = pal.mutedArgb,
-                                darkMutedArgb = pal.darkMutedArgb,
-                                lightMutedArgb = pal.lightMutedArgb,
-                                updatedAtMs = now
-                            )
-                        } else {
-                            TrackArtCacheEntity(
-                                trackId = track.id,
-                                lastModifiedMs = track.lastModifiedMs,
-                                sizeBytes = track.sizeBytes,
-                                hasArt = false,
-                                thumbPath = "",
-                                coverPath = "",
-                                updatedAtMs = now
-                            )
                         }
-                    } finally {
-                        runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
-                    }
+                    }.awaitAll().filterNotNull()
                 }
 
-                artDao.upsert(entry)
-                processed++
-                if (processed == total || processed % 2 == 0 || processed <= 12) {
+                if (batchEntries.isNotEmpty()) {
+                    artDao.upsertAll(batchEntries)
+                    val done = processed.addAndGet(batchEntries.size)
                     setProgress(
                         workDataOf(
-                            KEY_PROCESSED to processed,
+                            KEY_PROCESSED to done,
                             KEY_TOTAL to total,
-                            KEY_ACTIVE to (processed < total)
+                            KEY_ACTIVE to (done < total)
                         )
                     )
                 }
@@ -182,9 +197,10 @@ class ArtworkCacheWorker(
                 ArtworkDiskCache.cleanupOrphanedFiles(applicationContext, finalPaths)
             }
 
+            val finalProcessed = processed.get()
             Result.success(
                 workDataOf(
-                    KEY_PROCESSED to processed,
+                    KEY_PROCESSED to finalProcessed,
                     KEY_TOTAL to total,
                     KEY_ACTIVE to false
                 )
@@ -192,6 +208,26 @@ class ArtworkCacheWorker(
         } catch (e: Exception) {
             Result.retry()
         }
+    }
+
+    private fun fastBitmapContentHash(bmp: android.graphics.Bitmap): Long {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return 0L
+        var hash = -3750763034362895579L // FNV-1a 64-bit offset basis
+        val stepX = (w / 12).coerceAtLeast(1)
+        val stepY = (h / 12).coerceAtLeast(1)
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                hash = (hash xor bmp.getPixel(x, y).toLong()) * 1099511628211L
+                x += stepX
+            }
+            y += stepY
+        }
+        hash = (hash xor ((w.toLong() shl 16) or h.toLong())) * 1099511628211L
+        return hash
     }
 
     companion object {

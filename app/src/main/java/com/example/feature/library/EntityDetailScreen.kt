@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -88,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.core.designsystem.SonoraColorEngine
+import com.example.core.designsystem.SonoraListTopShadow
 import com.example.core.designsystem.SonoraMonoFont
 import com.example.core.designsystem.SonoraTheme
 import com.example.core.library.data.db.PlaylistSummary
@@ -921,10 +923,23 @@ fun EntityDetailScreen(
                     modifier = Modifier
                         .weight(1f)
                         .graphicsLayer { alpha = ((collapseProgress - 0.5f) / 0.5f).coerceIn(0f, 1f) }
+                        .then(
+                            if (!SonoraTheme.tokens.motion.reduceMotion) Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+                            else Modifier
+                        )
                         .testTag("entity_collapsed_title")
                 )
             }
         }
+        SonoraListTopShadow(
+            scrollProgressProvider = { ((collapseProgress - 0.85f) / 0.15f).coerceIn(0f, 1f) },
+            baseColor = pageBg,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = COLLAPSED_BAR_HEIGHT)
+                .zIndex(19f)
+        )
 
         // Multi-select pill (hoisted to root overlay replacing bottom bar with spring enter / 200ms exit).
         SonoraSelectionActionBar(

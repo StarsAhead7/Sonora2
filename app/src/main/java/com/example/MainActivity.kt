@@ -326,6 +326,7 @@ fun SonoraAppShell(
     val trackTags by viewModel.hub.trackTags.collectAsStateWithLifecycle()
     val trackMoods by viewModel.hub.trackMoods.collectAsStateWithLifecycle()
     val personalStates by viewModel.hub.personalStates.collectAsStateWithLifecycle()
+    val personalStatesByFp by viewModel.personalStatesByFp.collectAsStateWithLifecycle()
     val artistIndex by viewModel.artistIndex.collectAsStateWithLifecycle()
     val artworkPalette by viewModel.artworkPalette.collectAsStateWithLifecycle()
     val artCacheMap by viewModel.artCacheMap.collectAsStateWithLifecycle()
@@ -334,9 +335,9 @@ fun SonoraAppShell(
     var playerProgressProvider by remember { mutableStateOf<() -> Float>({ 0f }) }
     var playerTravelPx by remember { mutableStateOf(1f) }
 
-    // Kick off background WebP artwork & Palette caching prioritizing queue + first visible tracks.
-    LaunchedEffect(allTracks.size, playback.queue.size) {
-        if (allTracks.isNotEmpty()) {
+    // Kick off background WebP artwork & Palette caching ONLY when active tracks are missing from cache.
+    LaunchedEffect(allTracks.size) {
+        if (allTracks.isNotEmpty() && artCacheMap.size < allTracks.size) {
             val priority = buildList {
                 playback.currentItem?.trackId?.let { if (it > 0L) add(it) }
                 playback.queue.take(15).forEach { if (it.trackId > 0L) add(it.trackId) }
@@ -530,7 +531,7 @@ fun SonoraAppShell(
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var pendingPlaylistTrack by remember { mutableStateOf<TrackEntity?>(null) }
+    var pendingPlaylistTracks by remember { mutableStateOf<List<TrackEntity>>(emptyList()) }
 
     val handleRemoveQueueItem: (Int) -> Unit = { idx ->
         viewModel.removeQueueItem(idx)
@@ -667,6 +668,7 @@ fun SonoraAppShell(
             onBack = { popSubScreen() },
             onUpdateThemeConfig = viewModel::updateThemeConfig,
             onUpdateMultiValueConfig = viewModel::updateMultiValueConfig,
+            onUpdateSongMetadataDisplay = viewModel::updateSongMetadataDisplay,
             backupStatusMessage = backupStatusMessage,
             onSelectBackupFolder = viewModel::setBackupFolderTreeUri,
             onSetAutoBackupEnabled = viewModel::setAutoBackupEnabled,
@@ -778,7 +780,9 @@ fun SonoraAppShell(
                 LocalSonoraSky provides sky,
                 LocalSonoraSelectionHostState provides selectionHostState,
                 LocalSonoraSelectionOverlaySlot provides selectionOverlaySlot,
-                com.example.core.ui.LocalArtworkCacheMap provides artCacheMap
+                com.example.core.ui.LocalArtworkCacheMap provides artCacheMap,
+                com.example.core.library.sorting.LocalSongMetadataDisplayConfig provides settings.songMetadataDisplay,
+                com.example.core.library.sorting.LocalPersonalStatesByFp provides personalStatesByFp
             ) {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val useRail = maxWidth >= 600.dp
@@ -924,7 +928,10 @@ fun SonoraAppShell(
                                         onSetSort = { opt -> viewModel.setSortForList(SortListKeys.SEARCH, opt) },
                                         onSaveSearch = { q -> viewModel.hub.recordSearch(q) },
                                         onDeleteSearch = viewModel.hub::deleteSearch,
-                                        modifier = Modifier.fillMaxSize()
+                                        modifier = Modifier.fillMaxSize(),
+                                        playlists = playlists,
+                                        onAddTracksToPlaylist = { plId, list -> viewModel.hub.addTracksToPlaylist(plId, list) },
+                                        onCreatePlaylistAndAdd = { name, list -> viewModel.hub.createPlaylistAndAddTracks(name, list) }
                                     )
                                 }
                                 NavTab.HOME -> {
@@ -952,7 +959,10 @@ fun SonoraAppShell(
                                         modifier = Modifier.fillMaxSize(),
                                         initialScrollIndex = homeScrollIdx,
                                         initialScrollOffset = homeScrollOff,
-                                        onSaveScroll = { idx, off -> viewModel.saveScrollPosition("home", idx, off) }
+                                        onSaveScroll = { idx, off -> viewModel.saveScrollPosition("home", idx, off) },
+                                        playlists = playlists,
+                                        onAddTracksToPlaylist = { plId, list -> viewModel.hub.addTracksToPlaylist(plId, list) },
+                                        onCreatePlaylistAndAdd = { name, list -> viewModel.hub.createPlaylistAndAddTracks(name, list) }
                                     )
                                 }
                                 else -> {
@@ -1270,10 +1280,23 @@ fun SonoraAppShell(
                             val track = allTracks.firstOrNull { it.id == qi.trackId }
                                 ?: allTracks.firstOrNull { it.fingerprint == qi.fingerprint }
                             if (track != null) {
-                                pendingPlaylistTrack = track
+                                pendingPlaylistTracks = listOf(track)
                             } else {
                                 scope.launch {
                                     snackbarHostState.showSnackbar("Couldn't find \"${qi.title}\" in library")
+                                }
+                            }
+                        },
+                        onAddToPlaylistQueueItems = { items ->
+                            val matched = items.mapNotNull { qi ->
+                                allTracks.firstOrNull { it.id == qi.trackId }
+                                    ?: allTracks.firstOrNull { it.fingerprint == qi.fingerprint }
+                            }.distinctBy { it.id }
+                            if (matched.isNotEmpty()) {
+                                pendingPlaylistTracks = matched
+                            } else {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Couldn't find selected songs in library")
                                 }
                             }
                         },
@@ -1334,33 +1357,41 @@ fun SonoraAppShell(
         )
     }
 
-    pendingPlaylistTrack?.let { targetTrack ->
+    if (pendingPlaylistTracks.isNotEmpty()) {
+        val targetTracks = pendingPlaylistTracks
         AddToPlaylistSheet(
             playlists = playlists,
-            songCount = 1,
+            songCount = targetTracks.size,
             onPickPlaylist = { pid ->
-                viewModel.hub.addTracksToPlaylist(pid, listOf(targetTrack)) { added, skipped ->
+                viewModel.hub.addTracksToPlaylist(pid, targetTracks) { added, skipped ->
                     scope.launch {
                         snackbarHostState.currentSnackbarData?.dismiss()
-                        val msg = if (skipped > 0) "Already in playlist" else "Added \"${targetTrack.title}\" to playlist"
+                        val msg = when {
+                            added == 0 && skipped > 0 -> "Already in playlist"
+                            targetTracks.size == 1 -> "Added \"${targetTracks.first().title}\" to playlist"
+                            skipped > 0 -> "Added $added songs ($skipped already in playlist)"
+                            else -> "Added $added songs to playlist"
+                        }
                         snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
                     }
                 }
-                pendingPlaylistTrack = null
+                pendingPlaylistTracks = emptyList()
             },
             onCreateAndAdd = { name ->
-                viewModel.hub.createPlaylistAndAddTracks(name, listOf(targetTrack)) { _ ->
+                viewModel.hub.createPlaylistAndAddTracks(name, targetTracks) { _ ->
                     scope.launch {
                         snackbarHostState.currentSnackbarData?.dismiss()
-                        snackbarHostState.showSnackbar(
-                            "Created \"$name\" with \"${targetTrack.title}\"",
-                            duration = SnackbarDuration.Short
-                        )
+                        val msg = if (targetTracks.size == 1) {
+                            "Created \"$name\" with \"${targetTracks.first().title}\""
+                        } else {
+                            "Created \"$name\" with ${targetTracks.size} songs"
+                        }
+                        snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
                     }
                 }
-                pendingPlaylistTrack = null
+                pendingPlaylistTracks = emptyList()
             },
-            onDismiss = { pendingPlaylistTrack = null }
+            onDismiss = { pendingPlaylistTracks = emptyList() }
         )
     }
 

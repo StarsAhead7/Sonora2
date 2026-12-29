@@ -244,21 +244,29 @@ class SonoraPlayerController(
     private fun extractAndPreloadArtwork(activeItem: QueueItem, queue: List<QueueItem>, idx: Int) {
         val key = "${activeItem.trackId}|${activeItem.lastModifiedMs}|${activeItem.albumId ?: -1L}|${activeItem.contentUri}"
         lastAccentKey = key
-        AlbumArtResolver.getCachedPalette(
+        val cachedPalette = AlbumArtResolver.getCachedPalette(
             songId = activeItem.trackId,
             lastModifiedMs = activeItem.lastModifiedMs,
             contentUri = activeItem.contentUri,
             albumId = activeItem.albumId
-        )?.let { cached ->
-            _artworkPalette.value = cached
-            _artworkAccent.value = if (cached.isFromArtwork) cached.vibrant else null
-        } ?: AlbumArtResolver.getCachedSeedColor(activeItem.contentUri, activeItem.albumId)?.let { cached ->
-            _artworkAccent.value = cached
+        )
+        if (cachedPalette != null) {
+            if (_artworkPalette.value != cachedPalette) {
+                _artworkPalette.value = cachedPalette
+            }
+            val nextAccent = if (cachedPalette.isFromArtwork) cachedPalette.vibrant else null
+            if (_artworkAccent.value != nextAccent) {
+                _artworkAccent.value = nextAccent
+            }
+        } else {
+            AlbumArtResolver.getCachedSeedColor(activeItem.contentUri, activeItem.albumId)?.let { cached ->
+                if (_artworkAccent.value != cached) _artworkAccent.value = cached
+            }
         }
         preloadJob?.cancel()
         preloadJob = scope.launch(Dispatchers.IO) {
             val fallback = _artworkAccent.value ?: com.example.core.designsystem.SonoraCalmBlueSeed
-            val palette = AlbumArtResolver.extractArtworkPalette(
+            val palette = cachedPalette ?: AlbumArtResolver.extractArtworkPalette(
                 context = context,
                 songId = activeItem.trackId,
                 lastModifiedMs = activeItem.lastModifiedMs,
@@ -268,18 +276,27 @@ class SonoraPlayerController(
                 fallbackAccent = fallback
             )
             if (lastAccentKey == key) {
-                _artworkPalette.value = palette
-                _artworkAccent.value = if (palette.isFromArtwork) palette.vibrant else null
+                if (_artworkPalette.value != palette) {
+                    _artworkPalette.value = palette
+                }
+                val nextAccent = if (palette.isFromArtwork) palette.vibrant else null
+                if (_artworkAccent.value != nextAccent) {
+                    _artworkAccent.value = nextAccent
+                }
             }
-            ArtworkPreloader.preloadNeighbors(
-                context = context,
-                items = queue.map { Triple(it.contentUri, it.filePath, it.albumId) },
-                currentIndex = idx,
-                nowPlayingPx = 720,
-                songIds = queue.map { it.trackId },
-                modifiedTimes = queue.map { it.lastModifiedMs },
-                fallbackAccent = if (palette.isFromArtwork) palette.vibrant else fallback
-            )
+            // Wait briefly so ExoPlayer audio opening and UI color/cover transitions don't contend with bitmap decode.
+            kotlinx.coroutines.delay(280L)
+            if (lastAccentKey == key) {
+                ArtworkPreloader.preloadNeighbors(
+                    context = context,
+                    items = queue.map { Triple(it.contentUri, it.filePath, it.albumId) },
+                    currentIndex = idx,
+                    nowPlayingPx = 720,
+                    songIds = queue.map { it.trackId },
+                    modifiedTimes = queue.map { it.lastModifiedMs },
+                    fallbackAccent = if (palette.isFromArtwork) palette.vibrant else fallback
+                )
+            }
         }
     }
 
