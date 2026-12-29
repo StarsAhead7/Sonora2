@@ -326,6 +326,9 @@ fun QueueSheet(
                                     shape = artShape,
                                     iconSize = 18.dp,
                                     maxDecodePx = 128,
+                                    songId = item.trackId,
+                                    lastModifiedMs = item.lastModifiedMs,
+                                    sizeBytes = item.sizeBytes,
                                     modifier = Modifier.size(44.dp)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {

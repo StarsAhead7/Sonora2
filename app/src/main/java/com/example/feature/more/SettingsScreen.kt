@@ -211,7 +211,7 @@ fun SettingsScreen(
                             testTag = "settings_colors_row"
                         )
                         SettingsActionRow(
-                            title = "Fonts (10 collections)",
+                            title = "Fonts (${com.example.core.designsystem.FontPresetId.entries.size} collections)",
                             subtitle = "${tc.fontPreset.label} + Cairo Arabic",
                             icon = Icons.Rounded.FontDownload,
                             index = 3,
@@ -277,7 +277,7 @@ fun SettingsScreen(
                             subtitle = "${settings.scanSettings.folderMode.label} • ${settings.scanSettings.selectedFolders.size} selected",
                             icon = Icons.Rounded.Folder,
                             index = 0,
-                            count = 6,
+                            count = 7,
                             onClick = onOpenFolders,
                             testTag = "settings_folders_row"
                         )
@@ -286,7 +286,7 @@ fun SettingsScreen(
                             subtitle = if (settings.multiValueConfig.enabled) "${settings.multiValueConfig.separators.size} separators • ${settings.multiValueConfig.exceptions.size} exceptions" else "Disabled",
                             icon = Icons.Rounded.Tune,
                             index = 1,
-                            count = 6,
+                            count = 7,
                             onClick = { showMultiValueSheet = true },
                             testTag = "settings_multivalue_row"
                         )
@@ -296,7 +296,7 @@ fun SettingsScreen(
                             checked = settings.scanSettings.hideRecordings,
                             onCheckedChange = onSetHideRecordings,
                             index = 2,
-                            count = 6
+                            count = 7
                         )
                         SettingsSwitchRow(
                             title = "Hide short clips",

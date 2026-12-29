@@ -93,6 +93,9 @@ fun PlaylistCoverArt(
                     contentDescription = contentDescription,
                     shape = RectangleShape,
                     maxDecodePx = maxDecodePx,
+                    songId = t.id,
+                    lastModifiedMs = t.lastModifiedMs,
+                    sizeBytes = t.sizeBytes,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -109,6 +112,9 @@ fun PlaylistCoverArt(
                             contentDescription = null,
                             shape = RectangleShape,
                             maxDecodePx = maxDecodePx / 2,
+                            songId = t.id,
+                            lastModifiedMs = t.lastModifiedMs,
+                            sizeBytes = t.sizeBytes,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                     }
@@ -127,6 +133,9 @@ fun PlaylistCoverArt(
                         contentDescription = null,
                         shape = RectangleShape,
                         maxDecodePx = maxDecodePx / 2,
+                        songId = t0.id,
+                        lastModifiedMs = t0.lastModifiedMs,
+                        sizeBytes = t0.sizeBytes,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                     Column(
@@ -141,6 +150,9 @@ fun PlaylistCoverArt(
                                 contentDescription = null,
                                 shape = RectangleShape,
                                 maxDecodePx = maxDecodePx / 2,
+                                songId = t.id,
+                                lastModifiedMs = t.lastModifiedMs,
+                                sizeBytes = t.sizeBytes,
                                 modifier = Modifier.weight(1f).fillMaxWidth()
                             )
                         }
@@ -164,6 +176,9 @@ fun PlaylistCoverArt(
                                 contentDescription = null,
                                 shape = RectangleShape,
                                 maxDecodePx = maxDecodePx / 2,
+                                songId = t.id,
+                                lastModifiedMs = t.lastModifiedMs,
+                                sizeBytes = t.sizeBytes,
                                 modifier = Modifier.weight(1f).fillMaxHeight()
                             )
                         }
@@ -180,6 +195,9 @@ fun PlaylistCoverArt(
                                 contentDescription = null,
                                 shape = RectangleShape,
                                 maxDecodePx = maxDecodePx / 2,
+                                songId = t.id,
+                                lastModifiedMs = t.lastModifiedMs,
+                                sizeBytes = t.sizeBytes,
                                 modifier = Modifier.weight(1f).fillMaxHeight()
                             )
                         }

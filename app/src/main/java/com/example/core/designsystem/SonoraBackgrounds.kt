@@ -193,6 +193,9 @@ fun SonoraAnimatedBackground(
     artUri: String? = null,
     artFilePath: String? = null,
     artAlbumId: Long? = null,
+    artSongId: Long = 0L,
+    artLastModifiedMs: Long = 0L,
+    artSizeBytes: Long = 0L,
     artworkPalette: SonoraArtworkPalette? = null,
     isPlaying: Boolean = true,
     spectrumBands: FloatArray = FloatArray(0),
@@ -362,6 +365,9 @@ fun SonoraAnimatedBackground(
                         contentDescription = null,
                         shape = RectangleShape,
                         maxDecodePx = 320,
+                        songId = artSongId,
+                        lastModifiedMs = artLastModifiedMs,
+                        sizeBytes = artSizeBytes,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
@@ -513,6 +519,9 @@ fun SonoraAnimatedBackground(
                         contentDescription = null,
                         shape = RectangleShape,
                         maxDecodePx = 220,
+                        songId = artSongId,
+                        lastModifiedMs = artLastModifiedMs,
+                        sizeBytes = artSizeBytes,
                         modifier = layerMod.graphicsLayer { alpha = darkDim }
                     )
                 } else {
@@ -720,6 +729,9 @@ fun SonoraAnimatedBackground(
                             contentDescription = null,
                             shape = RectangleShape,
                             maxDecodePx = 280,
+                            songId = artSongId,
+                            lastModifiedMs = artLastModifiedMs,
+                            sizeBytes = artSizeBytes,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {

@@ -117,6 +117,7 @@ fun SonoraTheme(
     }
 
     val systemReduceMotion = remember(context) { isSystemReduceMotionEnabled(context) }
+    val effectiveReduceMotion = systemReduceMotion || themeConfig.reduceMotion
     val powerSave = remember(context) { isPowerSaveModeEnabled(context) }
     val canBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !powerSave
 
@@ -153,7 +154,7 @@ fun SonoraTheme(
     var lastIsDark by remember { mutableStateOf(isDark) }
     val themeJustChanged = lastIsDark != isDark
     SideEffect { lastIsDark = isDark }
-    val colorAnimSpec = if (systemReduceMotion || themeJustChanged) snap<Color>() else tween<Color>(450)
+    val colorAnimSpec = if (effectiveReduceMotion || themeJustChanged) snap<Color>() else tween<Color>(450)
     val primary by animateColorAsState(targetScheme.primary, colorAnimSpec, label = "primary")
     val onPrimary by animateColorAsState(targetScheme.onPrimary, colorAnimSpec, label = "onPrimary")
     val primaryContainer by animateColorAsState(targetScheme.primaryContainer, colorAnimSpec, label = "primaryContainer")
@@ -243,11 +244,11 @@ fun SonoraTheme(
     }
 
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val motionScheme = if (systemReduceMotion) MotionScheme.standard() else MotionScheme.expressive()
+    val motionScheme = if (effectiveReduceMotion) MotionScheme.standard() else MotionScheme.expressive()
     val tokens = SonoraVisualTokens(
         spacing = SonoraSpacing(),
-        motion = SonoraMotion(reduceMotion = systemReduceMotion),
-        themeConfig = themeConfig.copy(reduceMotion = systemReduceMotion),
+        motion = SonoraMotion(reduceMotion = effectiveReduceMotion),
+        themeConfig = themeConfig.copy(reduceMotion = effectiveReduceMotion),
         isDark = isDark,
         canBlur = canBlur,
         apiLevel = Build.VERSION.SDK_INT,

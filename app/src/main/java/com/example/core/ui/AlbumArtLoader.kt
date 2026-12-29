@@ -104,7 +104,19 @@ class SonoraArtKeyer : Keyer<SonoraArtKey> {
         val h = options.size.height.pxOrElse { data.maxPx }
         val req = maxOf(w, h).coerceIn(64, 1280)
         val tier = if (req <= ArtworkDiskCache.THUMB_MAX_PX && !data.skipThumbnailCache) "t256" else "c1080"
-        return "${data.songId}|${data.lastModifiedMs}|${data.sizeBytes}|$tier|$req|${if (data.cacheOnly) "c" else "d"}|${data.cachedPath.orEmpty()}"
+        return buildString(128) {
+            append(data.songId).append('|')
+            append(data.lastModifiedMs).append('|')
+            append(data.sizeBytes).append('|')
+            append(data.contentUri.orEmpty()).append('|')
+            append(data.filePath.orEmpty()).append('|')
+            append(data.albumId ?: -1L).append('|')
+            append(tier).append('|')
+            append(req).append('|')
+            append(if (data.skipThumbnailCache) 's' else 'n').append('|')
+            append(if (data.cacheOnly) 'c' else 'd').append('|')
+            append(data.cachedPath.orEmpty())
+        }
     }
 }
 
@@ -510,7 +522,9 @@ object ArtworkPreloader {
             val sId = songIds.getOrElse(i) { 0L }
             val modMs = modifiedTimes.getOrElse(i) { 0L }
             val sz = sizeBytesList.getOrElse(i) { 0L }
-            val cached = cacheMap[sId]?.takeIf { it.matchesFile(modMs, sz) || (modMs == 0L && sz == 0L) }
+            val cached = if (sId > 0L) {
+                cacheMap[sId]?.takeIf { it.matchesFile(modMs, sz) || (modMs == 0L && sz == 0L) }
+            } else null
             if (cached != null && !cached.hasArt) continue
 
             val thumbKey = SonoraArtKey(
@@ -603,9 +617,11 @@ fun SonoraLayeredCover(
     val context = LocalContext.current
     val cacheMap = LocalArtworkCacheMap.current
     val resolvedCache = cacheEntry ?: remember(cacheMap, songId, lastModifiedMs, sizeBytes) {
-        cacheMap[songId]?.takeIf {
-            it.matchesFile(lastModifiedMs, sizeBytes) || (lastModifiedMs == 0L && sizeBytes == 0L)
-        }
+        if (songId > 0L) {
+            cacheMap[songId]?.takeIf {
+                it.matchesFile(lastModifiedMs, sizeBytes) || (lastModifiedMs == 0L && sizeBytes == 0L)
+            }
+        } else null
     }
 
     val boxModifier = modifier
@@ -730,9 +746,11 @@ fun SonoraArtwork(
     val context = LocalContext.current
     val cacheMap = LocalArtworkCacheMap.current
     val resolvedCache = remember(cacheMap, songId, lastModifiedMs, sizeBytes) {
-        cacheMap[songId]?.takeIf {
-            it.matchesFile(lastModifiedMs, sizeBytes) || (lastModifiedMs == 0L && sizeBytes == 0L)
-        }
+        if (songId > 0L) {
+            cacheMap[songId]?.takeIf {
+                it.matchesFile(lastModifiedMs, sizeBytes) || (lastModifiedMs == 0L && sizeBytes == 0L)
+            }
+        } else null
     }
 
     val cachedPath = remember(resolvedCache, maxDecodePx, skipThumbnailCache) {
@@ -800,7 +818,7 @@ fun SonoraArtwork(
 
     val painter = rememberAsyncImagePainter(model = request)
     val state by painter.state.collectAsState()
-    val lastSuccess = remember { LastPainterHolder() }
+    val lastSuccess = remember(songId, contentUri, filePath, albumId) { LastPainterHolder() }
 
     when (val s = state) {
         is AsyncImagePainter.State.Success -> lastSuccess.painter = s.painter
@@ -827,7 +845,7 @@ fun SonoraArtwork(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-    state is AsyncImagePainter.State.Error -> {
+            state is AsyncImagePainter.State.Error -> {
                 ArtworkPlaceholder(contentDescription = contentDescription, iconSize = iconSize)
             }
         }

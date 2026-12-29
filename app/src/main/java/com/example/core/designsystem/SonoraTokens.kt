@@ -551,6 +551,7 @@ data class ThemeConfig(
         put("themeMode", themeMode.id)
         put("paletteChoice", paletteChoice.id)
         put("particlesEnabled", particlesEnabled)
+        put("reduceMotion", reduceMotion)
         put("glass", glass.toJson())
         put("fontPreset", fontPreset.id)
         put("shapes", shapes.toJson())
@@ -587,6 +588,7 @@ data class ThemeConfig(
                 themeMode = ThemeMode.fromId(obj.optString("themeMode", ThemeMode.SYSTEM.id)),
                 paletteChoice = VibrantPaletteChoice.fromId(obj.optString("paletteChoice", VibrantPaletteChoice.VIBRANT.id)),
                 particlesEnabled = obj.optBoolean("particlesEnabled", true),
+                reduceMotion = obj.optBoolean("reduceMotion", false),
                 glass = GlassConfig.fromJson(obj.optJSONObject("glass")),
                 fontPreset = FontPresetId.fromId(obj.optString("fontPreset", FontPresetId.ROUNDED_BOLD.id)),
                 shapes = ElementShapeConfig.fromJson(obj.optJSONObject("shapes")),

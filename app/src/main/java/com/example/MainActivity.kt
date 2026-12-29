@@ -92,6 +92,7 @@ import com.example.core.library.data.db.TrackEntity
 import com.example.core.library.data.db.TrackPlayStatsSummary
 import com.example.core.library.data.prefs.NavTab
 import com.example.core.library.sorting.SortListKeys
+import com.example.core.ui.AddToPlaylistSheet
 import com.example.core.ui.EditTabsSheet
 import com.example.core.ui.LocalSonoraSelectionHostState
 import com.example.core.ui.LocalSonoraSelectionOverlaySlot
@@ -529,6 +530,7 @@ fun SonoraAppShell(
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var pendingPlaylistTrack by remember { mutableStateOf<TrackEntity?>(null) }
 
     val handleRemoveQueueItem: (Int) -> Unit = { idx ->
         viewModel.removeQueueItem(idx)
@@ -1265,8 +1267,14 @@ fun SonoraAppShell(
                             allTracks.firstOrNull { it.id == qi.trackId }?.let(handleAddToQueue)
                         },
                         onAddToPlaylistCurrent = { qi ->
-                            scope.launch {
-                                snackbarHostState.showSnackbar("Open Playlists to add \"${qi.title}\"")
+                            val track = allTracks.firstOrNull { it.id == qi.trackId }
+                                ?: allTracks.firstOrNull { it.fingerprint == qi.fingerprint }
+                            if (track != null) {
+                                pendingPlaylistTrack = track
+                            } else {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Couldn't find \"${qi.title}\" in library")
+                                }
                             }
                         },
                         onDeleteCurrentTrack = { qi ->
@@ -1323,6 +1331,36 @@ fun SonoraAppShell(
                 showSleepTimerSheet = false
             },
             onDismiss = { showSleepTimerSheet = false }
+        )
+    }
+
+    pendingPlaylistTrack?.let { targetTrack ->
+        AddToPlaylistSheet(
+            playlists = playlists,
+            songCount = 1,
+            onPickPlaylist = { pid ->
+                viewModel.hub.addTracksToPlaylist(pid, listOf(targetTrack)) { added, skipped ->
+                    scope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        val msg = if (skipped > 0) "Already in playlist" else "Added \"${targetTrack.title}\" to playlist"
+                        snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+                    }
+                }
+                pendingPlaylistTrack = null
+            },
+            onCreateAndAdd = { name ->
+                viewModel.hub.createPlaylistAndAddTracks(name, listOf(targetTrack)) { _ ->
+                    scope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar(
+                            "Created \"$name\" with \"${targetTrack.title}\"",
+                            duration = SnackbarDuration.Short
+                        )
+                    }
+                }
+                pendingPlaylistTrack = null
+            },
+            onDismiss = { pendingPlaylistTrack = null }
         )
     }
 

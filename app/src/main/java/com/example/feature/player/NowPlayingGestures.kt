@@ -65,6 +65,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,21 +113,29 @@ fun GestureAwareArtworkBox(
     genre: String,
     controlsEnabled: Boolean,
     onAction: (AlbumArtGestureAction) -> Unit,
-    onHorizontalDragOffsetChange: (Float) -> Unit,
-    onSwipeCommitNext: () -> Unit,
-    onSwipeCommitPrev: () -> Unit,
+    onHorizontalDragOffsetChange: (Float) -> Unit = {},
+    onSwipeCommitNext: () -> Unit = {},
+    onSwipeCommitPrev: () -> Unit = {},
     modifier: Modifier = Modifier,
     heartBurstCounter: Int = 0,
     rippleCounter: Int = 0,
+    enableHorizontalSwipe: Boolean = true,
+    enableFlip: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val gestures = SonoraTheme.tokens.themeConfig.gestures
     val reduceMotion = SonoraTheme.tokens.motion.reduceMotion
+    val latestGestures by rememberUpdatedState(gestures)
+    val latestOnAction by rememberUpdatedState(onAction)
+    val latestOnSwipeNext by rememberUpdatedState(onSwipeCommitNext)
+    val latestOnSwipePrev by rememberUpdatedState(onSwipeCommitPrev)
+    val latestFlipMode by rememberUpdatedState(flipMode)
 
+    val effectiveFlipMode = if (enableFlip) flipMode else CoverFlipMode.NONE
     val flipRotation by animateFloatAsState(
-        targetValue = if (flipMode == CoverFlipMode.NONE) 0f else 180f,
+        targetValue = if (effectiveFlipMode == CoverFlipMode.NONE) 0f else 180f,
         animationSpec = if (reduceMotion) tween(0) else spring(
             dampingRatio = 0.72f,
             stiffness = Spring.StiffnessMediumLow
@@ -135,8 +144,10 @@ fun GestureAwareArtworkBox(
     )
 
     val dragAnim = remember { Animatable(0f) }
-    LaunchedEffect(dragAnim.value) {
-        onHorizontalDragOffsetChange(dragAnim.value)
+    if (enableHorizontalSwipe) {
+        LaunchedEffect(dragAnim.value) {
+            onHorizontalDragOffsetChange(dragAnim.value)
+        }
     }
 
     val heartScale = remember { Animatable(0f) }
@@ -162,66 +173,80 @@ fun GestureAwareArtworkBox(
         }
     }
 
+    val swipeModifier = if (enableHorizontalSwipe) {
+        Modifier.pointerInput(controlsEnabled) {
+            if (!controlsEnabled) return@pointerInput
+            var totalDrag = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { totalDrag = 0f },
+                onDragEnd = {
+                    val threshold = size.width * 0.28f
+                    when {
+                        totalDrag <= -threshold -> {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            latestOnSwipeNext()
+                        }
+                        totalDrag >= threshold -> {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            latestOnSwipePrev()
+                        }
+                    }
+                    scope.launch {
+                        dragAnim.animateTo(0f, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
+                    }
+                },
+                onDragCancel = {
+                    scope.launch {
+                        dragAnim.animateTo(0f, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
+                    }
+                },
+                onHorizontalDrag = { change, dragAmount ->
+                    change.consume()
+                    totalDrag += dragAmount
+                    scope.launch { dragAnim.snapTo(totalDrag.coerceIn(-size.width * 0.65f, size.width * 0.65f)) }
+                }
+            )
+        }
+    } else {
+        Modifier
+    }
+
     Box(
         modifier = modifier
-            .pointerInput(controlsEnabled, gestures, flipMode) {
+            .testTag("np_gesture_artwork_box")
+            .pointerInput(controlsEnabled, enableFlip) {
                 if (!controlsEnabled) return@pointerInput
                 detectTapGestures(
                     onTap = {
-                        if (flipMode != CoverFlipMode.NONE) {
-                            onAction(if (flipMode == CoverFlipMode.LYRICS) AlbumArtGestureAction.LYRICS else AlbumArtGestureAction.FLIP_INFO_CARD)
-                        } else if (gestures.singleTap != AlbumArtGestureAction.DO_NOTHING) {
+                        val activeFlip = if (enableFlip) latestFlipMode else CoverFlipMode.NONE
+                        val tapAction = latestGestures.singleTap
+                        if (activeFlip != CoverFlipMode.NONE) {
+                            latestOnAction(
+                                if (activeFlip == CoverFlipMode.LYRICS) AlbumArtGestureAction.LYRICS
+                                else AlbumArtGestureAction.FLIP_INFO_CARD
+                            )
+                        } else if (tapAction != AlbumArtGestureAction.DO_NOTHING) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onAction(gestures.singleTap)
+                            latestOnAction(tapAction)
                         }
                     },
                     onDoubleTap = {
-                        if (gestures.doubleTap != AlbumArtGestureAction.DO_NOTHING) {
+                        val dblAction = latestGestures.doubleTap
+                        if (dblAction != AlbumArtGestureAction.DO_NOTHING) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onAction(gestures.doubleTap)
+                            latestOnAction(dblAction)
                         }
                     },
                     onLongPress = {
-                        if (gestures.longPress != AlbumArtGestureAction.DO_NOTHING) {
+                        val holdAction = latestGestures.longPress
+                        if (holdAction != AlbumArtGestureAction.DO_NOTHING) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onAction(gestures.longPress)
+                            latestOnAction(holdAction)
                         }
                     }
                 )
             }
-            .pointerInput(controlsEnabled) {
-                if (!controlsEnabled) return@pointerInput
-                var totalDrag = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = { totalDrag = 0f },
-                    onDragEnd = {
-                        val threshold = size.width * 0.28f
-                        when {
-                            totalDrag <= -threshold -> {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSwipeCommitNext()
-                            }
-                            totalDrag >= threshold -> {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSwipeCommitPrev()
-                            }
-                        }
-                        scope.launch {
-                            dragAnim.animateTo(0f, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
-                        }
-                    },
-                    onDragCancel = {
-                        scope.launch {
-                            dragAnim.animateTo(0f, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
-                        }
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        change.consume()
-                        totalDrag += dragAmount
-                        scope.launch { dragAnim.snapTo(totalDrag.coerceIn(-size.width * 0.65f, size.width * 0.65f)) }
-                    }
-                )
-            },
+            .then(swipeModifier),
         contentAlignment = Alignment.Center
     ) {
         if (flipRotation <= 90f) {
@@ -513,6 +538,7 @@ fun FullscreenArtworkDialog(
                 contentDescription = item.title,
                 songId = item.trackId,
                 lastModifiedMs = item.lastModifiedMs,
+                sizeBytes = item.sizeBytes,
                 skipThumbnailCache = true,
                 shape = RoundedCornerShape(18.dp),
                 iconSize = 96.dp,

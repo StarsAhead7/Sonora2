@@ -592,6 +592,25 @@ fun ColorsAndMotionStudioSheet(
                     )
                 }
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Reduce motion", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Minimizes transitions, spinning visuals, and animated backgrounds.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = config.reduceMotion,
+                    onCheckedChange = { enabled -> onUpdate { it.copy(reduceMotion = enabled) } }
+                )
+            }
         }
     }
 }
@@ -609,7 +628,7 @@ fun FontsStudioSheet(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Typography (10 collections)", style = MaterialTheme.typography.headlineSmall)
+            Text("Typography (${FontPresetId.entries.size} collections)", style = MaterialTheme.typography.headlineSmall)
             Text("Cairo is bundled automatically for Arabic script.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             FontPresetId.entries.forEachIndexed { idx, preset ->

@@ -78,6 +78,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -91,8 +92,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberUpdatedState
@@ -109,6 +112,7 @@ import com.example.core.designsystem.ShapePresetId
 import com.example.core.designsystem.SonoraExpressiveShapes
 import com.example.core.designsystem.SonoraMonoFont
 import com.example.core.designsystem.SonoraTheme
+import com.example.core.designsystem.TrackTransitionId
 import com.example.core.designsystem.nowPlayingArtShape
 import com.example.core.designsystem.playButtonShape
 import com.example.core.designsystem.skipButtonsShape
@@ -188,6 +192,7 @@ data class NowPlayingStageContext(
     val displayAccentColor: Color? = null,
     val onSelectQueueIndex: (Int) -> Unit = {},
     val onDisplayedPageChanged: (Int) -> Unit = {},
+    val onSettledPageChanged: (Int) -> Unit = {},
     val coverEntranceScaleProvider: () -> Float = { 1f },
     val controlsEntryProvider: () -> Float = { 1f },
     val onArtAction: (com.example.core.designsystem.AlbumArtGestureAction) -> Unit = {},
@@ -449,15 +454,22 @@ private fun SeekBarBlock(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     activeColor: Color = MaterialTheme.colorScheme.primary,
     inactiveColor: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    displayedItem: QueueItem? = null
 ) {
     val stageCtx = LocalNowPlayingStageContext.current
     var seeking by remember { mutableStateOf(false) }
     var frac by remember { mutableFloatStateOf(0f) }
-    val dur = playback.durationMs.coerceAtLeast(1L)
-    val value = if (seeking) frac else (playback.positionMs.toFloat() / dur).coerceIn(0f, 1f)
-    val loopStart = playback.loopStartMs?.let { (it.toFloat() / dur).coerceIn(0f, 1f) }
-    val loopEnd = playback.loopEndMs?.let { (it.toFloat() / dur).coerceIn(0f, 1f) }
+    val activeItem = playback.currentItem
+    val isShowingActiveTrack = displayedItem == null ||
+        activeItem == null ||
+        displayedItem.instanceId == activeItem.instanceId
+    val dur = (if (isShowingActiveTrack) playback.durationMs else displayedItem?.durationMs ?: playback.durationMs)
+        .coerceAtLeast(1L)
+    val effectivePosMs = if (isShowingActiveTrack) playback.positionMs else 0L
+    val value = if (seeking) frac else (effectivePosMs.toFloat() / dur).coerceIn(0f, 1f)
+    val loopStart = if (isShowingActiveTrack) playback.loopStartMs?.let { (it.toFloat() / dur).coerceIn(0f, 1f) } else null
+    val loopEnd = if (isShowingActiveTrack) playback.loopEndMs?.let { (it.toFloat() / dur).coerceIn(0f, 1f) } else null
     Column(modifier = modifier.fillMaxWidth()) {
         SonoraProgressBar(
             value = value,
@@ -466,18 +478,18 @@ private fun SeekBarBlock(
             activeColor = activeColor,
             inactiveColor = inactiveColor,
             thumbColor = activeColor,
-            isPlaying = playback.playWhenReady,
+            isPlaying = playback.playWhenReady && isShowingActiveTrack,
             enabled = stageCtx.controlsEnabled,
-            bookmarkFractions = stageCtx.bookmarkFractions,
+            bookmarkFractions = if (isShowingActiveTrack) stageCtx.bookmarkFractions else emptyList(),
             loopStartFraction = loopStart,
             loopEndFraction = loopEnd
         )
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatDuration(if (seeking) (frac * dur).toLong() else playback.positionMs), style = MaterialTheme.typography.bodySmall.copy(fontFamily = SonoraMonoFont), color = tint)
-            if (playback.isAbLoopActive) {
+            Text(formatDuration(if (seeking) (frac * dur).toLong() else effectivePosMs), style = MaterialTheme.typography.bodySmall.copy(fontFamily = SonoraMonoFont), color = tint)
+            if (isShowingActiveTrack && playback.isAbLoopActive) {
                 Text("A-B LOOP", style = MaterialTheme.typography.labelSmall, color = activeColor)
             }
-            Text(formatDuration(playback.durationMs), style = MaterialTheme.typography.bodySmall.copy(fontFamily = SonoraMonoFont), color = tint)
+            Text(formatDuration(dur), style = MaterialTheme.typography.bodySmall.copy(fontFamily = SonoraMonoFont), color = tint)
         }
     }
 }
@@ -652,13 +664,24 @@ private fun UtilityActionStrip(playback: PlaybackUiState, cb: NowPlayingCallback
 }
 
 /**
- * Single full-width HorizontalPager over the queue driving all cover transitions:
- * - beyondViewportPageCount = 1 so adjacent covers are pre-laid-out and never clip.
- * - Button/auto-advance: animateScrollToPage with tween(380, FastOutSlowInEasing).
- * - Jumps > 1 song: scrollToPage to the neighbor first, then animate.
- * - Swipe: native pager fling commits the settled queue index.
- * - Covers stay at full opacity (alpha = 1f) and scale 1.0 -> 0.9 by page offset in graphicsLayer.
- * - Renders instant 256px WebP thumb + 1080px WebP cover with zero crossfade and zero placeholder flash.
+ * Resolves the active transition style for a cover transition, picking a deterministic
+ * concrete transition per track index when [TrackTransitionId.RANDOM] is selected.
+ */
+internal fun resolveTrackTransition(
+    selected: TrackTransitionId,
+    trackIndex: Int
+): TrackTransitionId {
+    if (selected != TrackTransitionId.RANDOM) return selected
+    val concrete = TrackTransitionId.concrete
+    val idx = ((trackIndex * 7 + 3) % concrete.size + concrete.size) % concrete.size
+    return concrete[idx]
+}
+
+/**
+ * Single full-width HorizontalPager over the queue driving all cover transitions and artwork gestures:
+ * - Honors all 9 [TrackTransitionId] styles with GPU-only graphicsLayer transforms (zero per-frame recomposition).
+ * - Wraps covers in [GestureAwareArtworkBox] with horizontal swipe disabled so the pager owns swiping cleanly.
+ * - Reports both `currentPage` (for synchronized title/duration) and `settledPage` (for smooth background updates).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -671,33 +694,52 @@ private fun QueueCoverPager(
     val stageCtx = LocalNowPlayingStageContext.current
     val queue = stageCtx.queue
     val targetIndex = stageCtx.currentQueueIndex
+    val configuredTransition = SonoraTheme.tokens.themeConfig.trackTransition
+    val reduceMotion = SonoraTheme.tokens.motion.reduceMotion
 
     if (queue.isEmpty()) {
         val coverMod = if (sizeDp != null) Modifier.size(sizeDp.dp) else Modifier.fillMaxSize()
         Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            SonoraLayeredCover(
-                contentUri = fallbackItem.contentUri,
-                filePath = fallbackItem.filePath,
-                albumId = fallbackItem.albumId,
-                contentDescription = fallbackItem.title,
-                songId = fallbackItem.trackId,
-                lastModifiedMs = fallbackItem.lastModifiedMs,
-                sizeBytes = fallbackItem.sizeBytes,
+            GestureAwareArtworkBox(
+                item = fallbackItem,
                 shape = shape,
-                iconSize = if (sizeDp != null) 72.dp else 84.dp,
+                flipMode = stageCtx.flipMode,
+                lyricSnippet = stageCtx.lyricSnippet,
+                genre = stageCtx.genre,
+                controlsEnabled = stageCtx.controlsEnabled,
+                onAction = stageCtx.onArtAction,
+                heartBurstCounter = stageCtx.heartBurstCounter,
+                rippleCounter = stageCtx.rippleCounter,
+                enableHorizontalSwipe = false,
                 modifier = coverMod.graphicsLayer {
                     val s = stageCtx.coverEntranceScaleProvider()
                     scaleX = s
                     scaleY = s
                     alpha = 1f
                 }
-            )
+            ) {
+                SonoraLayeredCover(
+                    contentUri = fallbackItem.contentUri,
+                    filePath = fallbackItem.filePath,
+                    albumId = fallbackItem.albumId,
+                    contentDescription = fallbackItem.title,
+                    songId = fallbackItem.trackId,
+                    lastModifiedMs = fallbackItem.lastModifiedMs,
+                    sizeBytes = fallbackItem.sizeBytes,
+                    shape = shape,
+                    iconSize = if (sizeDp != null) 72.dp else 84.dp,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
         return
     }
 
     val safeCount = queue.size.coerceAtLeast(1)
     val safeTarget = targetIndex.coerceIn(0, safeCount - 1)
+    val activeTransition = remember(configuredTransition, safeTarget) {
+        resolveTrackTransition(configuredTransition, safeTarget)
+    }
     val pagerState = rememberPagerState(
         initialPage = safeTarget,
         pageCount = { queue.size.coerceAtLeast(1) }
@@ -706,8 +748,9 @@ private fun QueueCoverPager(
     val latestTarget by rememberUpdatedState(safeTarget)
     val latestOnSelect by rememberUpdatedState(stageCtx.onSelectQueueIndex)
     val latestOnDisplayed by rememberUpdatedState(stageCtx.onDisplayedPageChanged)
+    val latestOnSettled by rememberUpdatedState(stageCtx.onSettledPageChanged)
 
-    // Synchronize title/artist/album/colors directly with the pager page (never before the cover).
+    // Keep title/artist/album/duration synchronized with the visible pager page.
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.currentPage }
             .distinctUntilChanged()
@@ -716,11 +759,12 @@ private fun QueueCoverPager(
             }
     }
 
-    // Commit user swipe fling to playback queue once settled, ignoring programmatic transitions.
+    // Commit user swipe fling to playback queue & defer heavy background palette switch until settled.
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .collect { settled ->
+                latestOnSettled(settled)
                 if (settled in queue.indices && settled != latestTarget && settled != programmaticTarget) {
                     programmaticTarget = settled
                     latestOnSelect(settled)
@@ -728,57 +772,159 @@ private fun QueueCoverPager(
             }
     }
 
-    // Handle Next/Prev buttons & auto-advance with neighbor pre-scroll for jumps > 1.
-    LaunchedEffect(safeTarget, queue.size) {
+    // Smooth programmatic Next/Prev transitions with neighbor pre-scroll for jumps > 1.
+    LaunchedEffect(safeTarget, queue.size, reduceMotion) {
         programmaticTarget = safeTarget
         val current = pagerState.currentPage
         if (current != safeTarget) {
-            if (abs(safeTarget - current) > 1) {
-                val neighbor = if (safeTarget > current) safeTarget - 1 else safeTarget + 1
-                pagerState.scrollToPage(neighbor.coerceIn(0, queue.lastIndex.coerceAtLeast(0)))
+            if (reduceMotion) {
+                pagerState.scrollToPage(safeTarget)
+            } else {
+                if (abs(safeTarget - current) > 1) {
+                    val neighbor = if (safeTarget > current) safeTarget - 1 else safeTarget + 1
+                    pagerState.scrollToPage(neighbor.coerceIn(0, queue.lastIndex.coerceAtLeast(0)))
+                }
+                pagerState.animateScrollToPage(
+                    page = safeTarget,
+                    animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing)
+                )
             }
-            pagerState.animateScrollToPage(
-                page = safeTarget,
-                animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
-            )
         }
     }
+
+    val flingBehavior = PagerDefaults.flingBehavior(
+        state = pagerState,
+        snapPositionalThreshold = 0.25f
+    )
 
     HorizontalPager(
         state = pagerState,
         beyondViewportPageCount = 1,
+        flingBehavior = flingBehavior,
         key = { idx -> queue.getOrNull(idx)?.instanceId ?: idx.toLong() },
         userScrollEnabled = stageCtx.controlsEnabled && queue.size > 1,
         modifier = modifier.fillMaxWidth()
     ) { page ->
         val artItem = queue.getOrNull(page) ?: fallbackItem
+        val isActivePage = page == pagerState.currentPage
+        val effectiveFlip = if (isActivePage) stageCtx.flipMode else CoverFlipMode.NONE
+        val effectiveHeart = if (isActivePage) stageCtx.heartBurstCounter else 0
+        val effectiveRipple = if (isActivePage) stageCtx.rippleCounter else 0
+
         Box(
             modifier = if (sizeDp != null) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
-            val itemModifier = (if (sizeDp != null) Modifier.size(sizeDp.dp) else Modifier.fillMaxSize())
+            val baseArtShape = shape
+            val coverMod = (if (sizeDp != null) Modifier.size(sizeDp.dp) else Modifier.fillMaxSize())
                 .graphicsLayer {
                     val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
                         .coerceIn(-1f, 1f)
-                    val offsetScale = lerp(1f, 0.90f, abs(pageOffset))
+                    val absOffset = abs(pageOffset)
                     val entranceScale = stageCtx.coverEntranceScaleProvider()
-                    val s = offsetScale * entranceScale
-                    scaleX = s
-                    scaleY = s
-                    alpha = 1f // Full opacity at all times — never fade covers during transition.
+                    cameraDistance = 16f * density
+
+                    if (reduceMotion) {
+                        scaleX = entranceScale
+                        scaleY = entranceScale
+                        alpha = 1f
+                        return@graphicsLayer
+                    }
+
+                    when (activeTransition) {
+                        TrackTransitionId.SLIDE, TrackTransitionId.RANDOM -> {
+                            val s = lerp(1f, 0.90f, absOffset) * entranceScale
+                            scaleX = s
+                            scaleY = s
+                            alpha = 1f
+                        }
+                        TrackTransitionId.CUBE -> {
+                            transformOrigin = TransformOrigin(if (pageOffset < 0f) 0f else 1f, 0.5f)
+                            rotationY = pageOffset * -68f
+                            val s = lerp(1f, 0.92f, absOffset) * entranceScale
+                            scaleX = s
+                            scaleY = s
+                            alpha = lerp(1f, 0.55f, absOffset)
+                        }
+                        TrackTransitionId.FLIP -> {
+                            rotationY = pageOffset * 92f
+                            val s = lerp(1f, 0.86f, absOffset) * entranceScale
+                            scaleX = s
+                            scaleY = s
+                            alpha = if (absOffset > 0.5f) lerp(1f, 0f, (absOffset - 0.5f) * 2f) else 1f
+                        }
+                        TrackTransitionId.SHAPE_MORPH -> {
+                            val s = lerp(1f, 0.78f, absOffset) * entranceScale
+                            scaleX = s
+                            scaleY = s
+                            rotationZ = pageOffset * -8f
+                            val radius = lerp(0f, 120f * density, absOffset)
+                            this.shape = if (absOffset > 0.02f) RoundedCornerShape(radius) else baseArtShape
+                            clip = absOffset > 0.02f
+                            alpha = lerp(1f, 0.65f, absOffset)
+                        }
+                        TrackTransitionId.ZOOM_THROUGH -> {
+                            val s = if (pageOffset >= 0f) {
+                                lerp(1f, 1.18f, absOffset) * entranceScale
+                            } else {
+                                lerp(1f, 0.78f, absOffset) * entranceScale
+                            }
+                            scaleX = s
+                            scaleY = s
+                            alpha = lerp(1f, 0.12f, absOffset)
+                        }
+                        TrackTransitionId.CARD_TOSS -> {
+                            rotationZ = pageOffset * -15f
+                            translationY = absOffset * 38.dp.toPx()
+                            val s = lerp(1f, 0.88f, absOffset) * entranceScale
+                            scaleX = s
+                            scaleY = s
+                            alpha = lerp(1f, 0.75f, absOffset)
+                        }
+                        TrackTransitionId.VINYL_SWAP -> {
+                            rotationZ = pageOffset * -32f
+                            translationY = -absOffset * 20.dp.toPx()
+                            val s = lerp(1f, 0.85f, absOffset) * entranceScale
+                            scaleX = s
+                            scaleY = s
+                            alpha = lerp(1f, 0.80f, absOffset)
+                        }
+                        TrackTransitionId.DISSOLVE -> {
+                            // Counter-slide inside graphicsLayer so dissolve feels in-place & silky smooth
+                            translationX = pageOffset * size.width * 0.45f
+                            val s = lerp(1f, 1.05f, absOffset) * entranceScale
+                            scaleX = s
+                            scaleY = s
+                            alpha = lerp(1f, 0f, absOffset)
+                        }
+                    }
                 }
-            SonoraLayeredCover(
-                contentUri = artItem.contentUri,
-                filePath = artItem.filePath,
-                albumId = artItem.albumId,
-                contentDescription = artItem.title,
-                songId = artItem.trackId,
-                lastModifiedMs = artItem.lastModifiedMs,
-                sizeBytes = artItem.sizeBytes,
+            GestureAwareArtworkBox(
+                item = artItem,
                 shape = shape,
-                iconSize = if (sizeDp != null) 72.dp else 84.dp,
-                modifier = itemModifier
-            )
+                flipMode = effectiveFlip,
+                lyricSnippet = stageCtx.lyricSnippet,
+                genre = stageCtx.genre,
+                controlsEnabled = stageCtx.controlsEnabled,
+                onAction = stageCtx.onArtAction,
+                heartBurstCounter = effectiveHeart,
+                rippleCounter = effectiveRipple,
+                enableHorizontalSwipe = false,
+                modifier = coverMod
+            ) {
+                SonoraLayeredCover(
+                    contentUri = artItem.contentUri,
+                    filePath = artItem.filePath,
+                    albumId = artItem.albumId,
+                    contentDescription = artItem.title,
+                    songId = artItem.trackId,
+                    lastModifiedMs = artItem.lastModifiedMs,
+                    sizeBytes = artItem.sizeBytes,
+                    shape = shape,
+                    iconSize = if (sizeDp != null) 72.dp else 84.dp,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
     }
 }
@@ -881,13 +1027,16 @@ private fun ExpressiveDesign(
         }
     }
 
-    // Use subtle tint overlay so the selected Now Playing animated background shines through!
+    // Apply user's expressive background color strength slider while keeping animated background visible.
+    val bgStrength = config.expressiveBgStrength.coerceIn(0.2f, 1f)
+    val topAlpha = (0.14f + bgStrength * 0.58f).coerceIn(0.14f, 0.80f)
+    val bottomAlpha = (topAlpha + 0.14f).coerceAtMost(0.92f)
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(deepBg.copy(alpha = 0.46f), bottomBg.copy(alpha = 0.58f))
+                    colors = listOf(deepBg.copy(alpha = topAlpha), bottomBg.copy(alpha = bottomAlpha))
                 )
             )
     ) {
@@ -1182,7 +1331,8 @@ private fun ExpressiveDesign(
                     tint = onBgMuted,
                     activeColor = onBg,
                     inactiveColor = onBg.copy(alpha = 0.22f),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    displayedItem = item
                 )
             }
 
@@ -1358,7 +1508,7 @@ private fun MinimalDesign(playback: PlaybackUiState, item: QueueItem, fwd: Boole
             SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize)
         }
         Spacer(modifier = Modifier.height(22.dp))
-        SeekBarBlock(playback, cb.onSeekTo)
+        SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
         Spacer(modifier = Modifier.height(20.dp))
         TransportControls(playback, cb, widePlayPill = false)
         Spacer(modifier = Modifier.weight(1f))
@@ -1391,7 +1541,7 @@ private fun FullCoverDesign(playback: PlaybackUiState, item: QueueItem, @Suppres
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     TappableTitleArtist(item, cb, textAlign = TextAlign.Start)
                     SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize)
-                    SeekBarBlock(playback, cb.onSeekTo)
+                    SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
                     TransportControls(playback, cb, widePlayPill = false)
                     UtilityActionStrip(playback, cb, hasLyrics)
                 }
@@ -1435,7 +1585,7 @@ private fun VinylDesign(playback: PlaybackUiState, item: QueueItem, fwd: Boolean
             SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize)
         }
         Spacer(modifier = Modifier.height(16.dp))
-        SeekBarBlock(playback, cb.onSeekTo)
+        SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
         Spacer(modifier = Modifier.height(12.dp))
         TransportControls(playback, cb, widePlayPill = false)
         Spacer(modifier = Modifier.height(14.dp))
@@ -1481,7 +1631,7 @@ private fun CassetteDesign(playback: PlaybackUiState, item: QueueItem, fwd: Bool
             SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize)
         }
         Spacer(modifier = Modifier.height(16.dp))
-        SeekBarBlock(playback, cb.onSeekTo)
+        SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
         Spacer(modifier = Modifier.height(14.dp))
         TransportControls(playback, cb, widePlayPill = false)
         Spacer(modifier = Modifier.height(14.dp))
@@ -1521,12 +1671,32 @@ private fun CardStackDesign(playback: PlaybackUiState, item: QueueItem, fwd: Boo
         Box(modifier = Modifier.fillMaxWidth().height(300.dp), contentAlignment = Alignment.Center) {
             if (prevItem != null) {
                 Box(modifier = Modifier.offset(x = (-32).dp, y = 10.dp).graphicsLayer { rotationZ = -7f; alpha = 0.55f }) {
-                    SonoraArtwork(prevItem.contentUri, prevItem.filePath, prevItem.albumId, null, shape = RoundedCornerShape(28.dp), modifier = Modifier.size(230.dp))
+                    SonoraArtwork(
+                        contentUri = prevItem.contentUri,
+                        filePath = prevItem.filePath,
+                        albumId = prevItem.albumId,
+                        contentDescription = null,
+                        shape = RoundedCornerShape(28.dp),
+                        songId = prevItem.trackId,
+                        lastModifiedMs = prevItem.lastModifiedMs,
+                        sizeBytes = prevItem.sizeBytes,
+                        modifier = Modifier.size(230.dp)
+                    )
                 }
             }
             if (nextItem != null) {
                 Box(modifier = Modifier.offset(x = 32.dp, y = 12.dp).graphicsLayer { rotationZ = 7f; alpha = 0.55f }) {
-                    SonoraArtwork(nextItem.contentUri, nextItem.filePath, nextItem.albumId, null, shape = RoundedCornerShape(28.dp), modifier = Modifier.size(230.dp))
+                    SonoraArtwork(
+                        contentUri = nextItem.contentUri,
+                        filePath = nextItem.filePath,
+                        albumId = nextItem.albumId,
+                        contentDescription = null,
+                        shape = RoundedCornerShape(28.dp),
+                        songId = nextItem.trackId,
+                        lastModifiedMs = nextItem.lastModifiedMs,
+                        sizeBytes = nextItem.sizeBytes,
+                        modifier = Modifier.size(230.dp)
+                    )
                 }
             }
             ArtStage(item, fwd, 264, shape = RoundedCornerShape(32.dp))
@@ -1538,7 +1708,7 @@ private fun CardStackDesign(playback: PlaybackUiState, item: QueueItem, fwd: Boo
             SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize)
         }
         Spacer(modifier = Modifier.height(16.dp))
-        SeekBarBlock(playback, cb.onSeekTo)
+        SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
         Spacer(modifier = Modifier.height(12.dp))
         TransportControls(playback, cb, widePlayPill = false)
         Spacer(modifier = Modifier.height(14.dp))
@@ -1579,7 +1749,7 @@ private fun BigTypographyDesign(playback: PlaybackUiState, item: QueueItem, fwd:
             SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize)
         }
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            SeekBarBlock(playback, cb.onSeekTo)
+            SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
             TransportControls(playback, cb, widePlayPill = false)
             UtilityActionStrip(playback, cb, hasLyrics)
         }
@@ -1595,7 +1765,33 @@ private fun LyricsFirstDesign(playback: PlaybackUiState, item: QueueItem, lyricS
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             IconButton(onClick = cb.onCollapse, modifier = Modifier.testTag("np_collapse_button")) { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Collapse") }
-            SonoraArtwork(item.contentUri, item.filePath, item.albumId, item.title, shape = RoundedCornerShape(14.dp), modifier = Modifier.size(44.dp))
+            val stageCtx = LocalNowPlayingStageContext.current
+            GestureAwareArtworkBox(
+                item = item,
+                shape = RoundedCornerShape(14.dp),
+                flipMode = CoverFlipMode.NONE,
+                lyricSnippet = stageCtx.lyricSnippet,
+                genre = stageCtx.genre,
+                controlsEnabled = stageCtx.controlsEnabled,
+                onAction = stageCtx.onArtAction,
+                heartBurstCounter = stageCtx.heartBurstCounter,
+                rippleCounter = stageCtx.rippleCounter,
+                enableHorizontalSwipe = false,
+                enableFlip = false,
+                modifier = Modifier.size(44.dp)
+            ) {
+                SonoraArtwork(
+                    contentUri = item.contentUri,
+                    filePath = item.filePath,
+                    albumId = item.albumId,
+                    contentDescription = item.title,
+                    shape = RoundedCornerShape(14.dp),
+                    songId = item.trackId,
+                    lastModifiedMs = item.lastModifiedMs,
+                    sizeBytes = item.sizeBytes,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(item.artist.ifBlank { "Unknown artist" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.clickable(enabled = item.artist.isNotBlank()) { cb.onOpenArtist(item.artist) })
@@ -1623,7 +1819,7 @@ private fun LyricsFirstDesign(playback: PlaybackUiState, item: QueueItem, lyricS
             SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize, modifier = Modifier.padding(bottom = 8.dp))
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SeekBarBlock(playback, cb.onSeekTo)
+            SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
             TransportControls(playback, cb, widePlayPill = false)
             UtilityActionStrip(playback, cb, hasLyrics)
         }
@@ -1633,18 +1829,14 @@ private fun LyricsFirstDesign(playback: PlaybackUiState, item: QueueItem, lyricS
 // 9. Gesture only
 @Composable
 private fun GestureOnlyDesign(playback: PlaybackUiState, item: QueueItem, fwd: Boolean, meta: NowPlayingMetaPreview, hasLyrics: Boolean, cb: NowPlayingCallbacks, modifier: Modifier) {
+    val g = SonoraTheme.tokens.themeConfig.gestures
+    val stageCtx = LocalNowPlayingStageContext.current
     var dragAccum by remember { mutableFloatStateOf(0f) }
     Box(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { cb.onTogglePlayPause() },
-                    onDoubleTap = { cb.onToggleFavorite() },
-                    onLongPress = { cb.onOpenOrganize() }
-                )
-            }
-            .pointerInput(Unit) {
+            .pointerInput(stageCtx.controlsEnabled) {
+                if (!stageCtx.controlsEnabled) return@pointerInput
                 detectHorizontalDragGestures(
                     onDragStart = { dragAccum = 0f },
                     onDragEnd = {
@@ -1666,14 +1858,14 @@ private fun GestureOnlyDesign(playback: PlaybackUiState, item: QueueItem, fwd: B
                 TappableTitleArtist(item, cb)
                 SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize)
                 Text(
-                    "Tap play/pause · Swipe track · Double-tap like · Hold organize",
+                    "Tap: ${g.singleTap.label} · Double: ${g.doubleTap.label} · Hold: ${g.longPress.label} · Swipe track",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
             }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SeekBarBlock(playback, cb.onSeekTo)
+                SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
                 UtilityActionStrip(playback, cb, hasLyrics)
             }
         }
@@ -1705,7 +1897,7 @@ private fun SplitControlsDesign(playback: PlaybackUiState, item: QueueItem, fwd:
         }
         GlassSurface(shape = RoundedCornerShape(30.dp), tintColor = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SeekBarBlock(playback, cb.onSeekTo)
+                SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
                 TransportControls(playback, cb, widePlayPill = false)
                 UtilityActionStrip(playback, cb, hasLyrics)
             }

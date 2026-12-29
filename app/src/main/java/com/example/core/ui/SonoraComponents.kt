@@ -309,6 +309,9 @@ fun SonoraTrackRow(
                     shape = listArtShape,
                     iconSize = 22.dp,
                     maxDecodePx = 168,
+                    songId = track.id,
+                    lastModifiedMs = track.lastModifiedMs,
+                    sizeBytes = track.sizeBytes,
                     modifier = Modifier.matchParentSize()
                 )
                 if (isSelected) {

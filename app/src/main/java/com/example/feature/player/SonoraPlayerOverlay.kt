@@ -49,6 +49,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -190,26 +191,35 @@ fun SonoraPlayerOverlay(
 
     val cacheMap = LocalArtworkCacheMap.current
     var displayedPage by remember { mutableIntStateOf(playback.currentIndex) }
+    var settledPage by remember { mutableIntStateOf(playback.currentIndex) }
     LaunchedEffect(playback.queue.size) {
-        if (playback.queue.isNotEmpty() && displayedPage !in playback.queue.indices) {
-            displayedPage = playback.currentIndex.coerceIn(0, playback.queue.lastIndex)
+        if (playback.queue.isNotEmpty()) {
+            if (displayedPage !in playback.queue.indices) {
+                displayedPage = playback.currentIndex.coerceIn(0, playback.queue.lastIndex)
+            }
+            if (settledPage !in playback.queue.indices) {
+                settledPage = playback.currentIndex.coerceIn(0, playback.queue.lastIndex)
+            }
         }
     }
     val displayedItem = playback.queue.getOrNull(displayedPage) ?: currentItem
-    val displayedPalette = remember(displayedItem.trackId, displayedItem.lastModifiedMs, displayedItem.sizeBytes, cacheMap, artworkPalette, tokens.accentSeedColor) {
-        val cached = cacheMap[displayedItem.trackId]?.takeIf {
-            it.matchesFile(displayedItem.lastModifiedMs, displayedItem.sizeBytes) ||
-                (displayedItem.lastModifiedMs == 0L && displayedItem.sizeBytes == 0L)
-        }
+    val settledItem = playback.queue.getOrNull(settledPage) ?: currentItem
+    val settledPalette = remember(settledItem.trackId, settledItem.lastModifiedMs, settledItem.sizeBytes, cacheMap, artworkPalette, tokens.accentSeedColor) {
+        val cached = if (settledItem.trackId > 0L) {
+            cacheMap[settledItem.trackId]?.takeIf {
+                it.matchesFile(settledItem.lastModifiedMs, settledItem.sizeBytes) ||
+                    (settledItem.lastModifiedMs == 0L && settledItem.sizeBytes == 0L)
+            }
+        } else null
         when {
             cached != null && cached.hasArt -> cached.toArtworkPalette(tokens.accentSeedColor)
             cached != null && !cached.hasArt -> SonoraArtworkPalette.fromAccent(tokens.accentSeedColor)
-            displayedItem.trackId == currentItem.trackId -> artworkPalette
+            settledItem.trackId == currentItem.trackId -> artworkPalette
             else -> SonoraArtworkPalette.fromAccent(tokens.accentSeedColor)
         }
     }
-    val displayedAccent = remember(displayedPalette, tokens.accentSeedColor) {
-        if (displayedPalette != null && displayedPalette.isFromArtwork) displayedPalette.vibrant
+    val displayedAccent = remember(settledPalette, tokens.accentSeedColor) {
+        if (settledPalette != null && settledPalette.isFromArtwork) settledPalette.vibrant
         else tokens.accentSeedColor
     }
 
@@ -370,6 +380,11 @@ fun SonoraPlayerOverlay(
         }
     }
 
+    val latestOnArtAction by rememberUpdatedState(handleArtAction)
+    val latestOnSelectQueueIndex by rememberUpdatedState(onSelectQueueIndex)
+    val latestOnNext by rememberUpdatedState(onNext)
+    val latestOnPrevious by rememberUpdatedState(onPrevious)
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val fullHeightDp = maxHeight
         val fullHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -490,14 +505,18 @@ fun SonoraPlayerOverlay(
                 )
         ) {
             // Animated background extends 80dp below screen to cover spring bounce overshoot.
+            // Uses settledItem/settledPalette so expensive blur/shader backgrounds don't stutter mid-swipe.
             SonoraAnimatedBackground(
                 style = config.backgroundStyle,
                 intensity = config.backgroundIntensity,
                 speed = config.backgroundSpeed,
-                artUri = displayedItem.contentUri,
-                artFilePath = displayedItem.filePath,
-                artAlbumId = displayedItem.albumId,
-                artworkPalette = displayedPalette,
+                artUri = settledItem.contentUri,
+                artFilePath = settledItem.filePath,
+                artAlbumId = settledItem.albumId,
+                artSongId = settledItem.trackId,
+                artLastModifiedMs = settledItem.lastModifiedMs,
+                artSizeBytes = settledItem.sizeBytes,
+                artworkPalette = settledPalette,
                 isPlaying = playback.playWhenReady,
                 active = bgAnimActive,
                 modifier = Modifier
@@ -527,7 +546,7 @@ fun SonoraPlayerOverlay(
                     onOpenOrganize = { showOrganizeSheet = true },
                     onOpenSongInfo = { showSongInfoSheet = true },
                     onOpenDesignPicker = { showDesignPickerSheet = true },
-                    onOpenArtist = { artist -> onOpenArtist(artist) },
+                    onOpenArtist = { artist -> collapse(); onOpenArtist(artist) },
                     onOpenAlbum = { album -> collapse(); onOpenAlbum(album) }
                 )
             }
@@ -570,13 +589,14 @@ fun SonoraPlayerOverlay(
                     queue = playback.queue,
                     currentQueueIndex = playback.currentIndex,
                     displayAccentColor = displayedAccent,
-                    onSelectQueueIndex = onSelectQueueIndex,
+                    onSelectQueueIndex = { idx -> latestOnSelectQueueIndex(idx) },
                     onDisplayedPageChanged = { page -> displayedPage = page },
+                    onSettledPageChanged = { page -> settledPage = page },
                     coverEntranceScaleProvider = coverEntranceScaleProvider,
                     controlsEntryProvider = controlsEntryProvider,
-                    onArtAction = handleArtAction,
-                    onSwipeNext = onNext,
-                    onSwipePrev = onPrevious
+                    onArtAction = { action -> latestOnArtAction(action) },
+                    onSwipeNext = { latestOnNext() },
+                    onSwipePrev = { latestOnPrevious() }
                 )
             }
 
@@ -727,7 +747,7 @@ fun SonoraPlayerOverlay(
             onPlayNext = { onPlayNextCurrent(currentItem) },
             onAddToQueue = { onAddToQueueCurrent(currentItem) },
             onGoToAlbum = { collapse(); onOpenAlbum(currentItem.album) },
-            onGoToArtist = { onOpenArtist(currentItem.artist) },
+            onGoToArtist = { collapse(); onOpenArtist(currentItem.artist) },
             onGoToFolder = { collapse(); onOpenFolder(currentItem.filePath) },
             onEditTags = { showOrganizeSheet = true },
             onSongInfo = { showSongInfoSheet = true },
@@ -828,11 +848,11 @@ fun SonoraPlayerOverlay(
             genre = trackGenre,
             composer = trackComposer,
             assignedMoodNames = moodNames,
-            onOpenArtist = { artist -> onOpenArtist(artist) },
+            onOpenArtist = { artist -> collapse(); onOpenArtist(artist) },
             onOpenAlbum = { album -> collapse(); onOpenAlbum(album) },
             onOpenYear = { year -> collapse(); onOpenYear(year) },
-            onOpenGenre = { g -> onOpenGenre(g) },
-            onOpenComposer = { c -> onOpenComposer(c) },
+            onOpenGenre = { g -> collapse(); onOpenGenre(g) },
+            onOpenComposer = { c -> collapse(); onOpenComposer(c) },
             onOpenMood = { m -> collapse(); onOpenMood(m) },
             onDismiss = { showSongInfoSheet = false }
         )

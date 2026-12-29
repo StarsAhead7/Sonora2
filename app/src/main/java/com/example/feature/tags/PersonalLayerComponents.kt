@@ -390,6 +390,9 @@ fun SwipeMoodTaggingSheet(
                             shape = MaterialTheme.shapes.large,
                             iconSize = 48.dp,
                             maxDecodePx = 384,
+                            songId = current.id,
+                            lastModifiedMs = current.lastModifiedMs,
+                            sizeBytes = current.sizeBytes,
                             modifier = Modifier.size(160.dp)
                         )
                         Text(current.title, style = MaterialTheme.typography.titleMedium, maxLines = 1)

@@ -498,6 +498,9 @@ fun LibraryScreen(
                                                 contentDescription = album.album,
                                                 shape = listArtShape,
                                                 maxDecodePx = 168,
+                                                songId = repTrack?.id ?: 0L,
+                                                lastModifiedMs = repTrack?.lastModifiedMs ?: 0L,
+                                                sizeBytes = repTrack?.sizeBytes ?: 0L,
                                                 modifier = Modifier.size(56.dp)
                                             )
                                         },
@@ -537,6 +540,9 @@ fun LibraryScreen(
                                                 shape = SonoraExpressiveShapes.Cookie7Shape,
                                                 iconSize = 24.dp,
                                                 maxDecodePx = 168,
+                                                songId = artTrack?.id ?: 0L,
+                                                lastModifiedMs = artTrack?.lastModifiedMs ?: 0L,
+                                                sizeBytes = artTrack?.sizeBytes ?: 0L,
                                                 modifier = Modifier.size(56.dp)
                                             )
                                         },
