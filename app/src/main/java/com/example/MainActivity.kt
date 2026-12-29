@@ -187,7 +187,8 @@ class MainActivity : ComponentActivity() {
             ) {
                 Surface(
                     modifier = Modifier.fillMaxSize().sonoraAmbientBackground(),
-                    color = Color.Transparent
+                    color = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         if (!settings.onboardingCompleted) {
@@ -1306,6 +1307,16 @@ fun SonoraAppShell(
                                 snackbarHostState.showSnackbar("Removed \"${qi.title}\" from queue")
                             }
                         }
+                    )
+
+                    // Realistic non-interactive top-left lightbulb glow drawn above all layers,
+                    // fading gradually by ~20% of screen height and blinking off/on to the new song color after 1s.
+                    com.example.core.designsystem.SonoraCornerLightBulbOverlay(
+                        trackKey = playback.currentItem?.instanceId,
+                        accentColor = com.example.core.designsystem.SonoraTheme.tokens.accentSeedColor,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(280f)
                     )
 
                     // Single non-interactive ambient effect layer drawn ABOVE all other layers

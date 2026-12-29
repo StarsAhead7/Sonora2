@@ -154,6 +154,28 @@ object SonoraColorEngine {
     }
 
     /**
+     * Accent-derived playlist title color:
+     * - Dark mode: light tint of accent (~tone 92) guaranteed >= 4.5:1 against [background].
+     * - Light mode: deep shade of accent (~tone 20) guaranteed >= 4.5:1 against [background].
+     */
+    fun playlistTitleColor(accent: Color, background: Color, isDark: Boolean): Color {
+        val candidate = if (isDark) toneColor(accent, tone = 92f, chromaScale = 0.36f)
+        else toneColor(accent, tone = 20f, chromaScale = 0.56f)
+        return ensureContrast(candidate, background, 4.5f, preferLight = isDark)
+    }
+
+    /**
+     * Accent-derived playlist subtitle/metadata color:
+     * - Dark mode: softer light tint of accent (~tone 76) guaranteed >= 4.5:1 against [background].
+     * - Light mode: softer deep shade of accent (~tone 34) guaranteed >= 4.5:1 against [background].
+     */
+    fun playlistSubtitleColor(accent: Color, background: Color, isDark: Boolean): Color {
+        val candidate = if (isDark) toneColor(accent, tone = 76f, chromaScale = 0.32f)
+        else toneColor(accent, tone = 34f, chromaScale = 0.44f)
+        return ensureContrast(candidate, background, 4.5f, preferLight = isDark)
+    }
+
+    /**
      * WCAG 2.1 contrast ratio between two opaque colors (range 1f..21f).
      */
     fun contrastRatio(fg: Color, bg: Color): Float {

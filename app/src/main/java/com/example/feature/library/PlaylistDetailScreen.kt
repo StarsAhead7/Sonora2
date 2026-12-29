@@ -258,21 +258,45 @@ fun PlaylistDetailScreen(
             viewModel.saveScrollPosition(scrollKey, lazyListState.firstVisibleItemIndex, lazyListState.firstVisibleItemScrollOffset)
         }
     }
+    var localReorderTracks by remember(listKey) { mutableStateOf(displayTracks) }
+    var isDraggingTrack by remember(listKey) { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(displayTracks, isDraggingTrack) {
+        if (!isDraggingTrack) {
+            localReorderTracks = displayTracks
+        }
+    }
+    val shownTracks = if (canReorder) localReorderTracks else displayTracks
     val reorderState = rememberReorderableLazyListState(lazyListState) { from, to ->
         if (canReorder && target is PlaylistDetailTarget.User) {
             // Adjust for hero header item at index 0
             val fromIdx = from.index - 1
             val toIdx = to.index - 1
-            if (fromIdx in displayTracks.indices && toIdx in displayTracks.indices) {
-                val mutable = displayTracks.toMutableList()
-                mutable.add(toIdx, mutable.removeAt(fromIdx))
-                viewModel.hub.reorderPlaylistTracks(target.playlistId, mutable.map { it.fingerprint })
+            if (fromIdx in localReorderTracks.indices && toIdx in localReorderTracks.indices) {
+                localReorderTracks = localReorderTracks.toMutableList().apply {
+                    add(toIdx, removeAt(fromIdx))
+                }
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             }
         }
     }
 
     val cs = MaterialTheme.colorScheme
-    val totalDurationMs = remember(displayTracks) { displayTracks.sumOf { it.durationMs } }
+    val tokens = com.example.core.designsystem.SonoraTheme.tokens
+    val playlistTitleInk = remember(tokens.accentSeedColor, tokens.flatBackgroundColor, tokens.isDark) {
+        com.example.core.designsystem.SonoraColorEngine.playlistTitleColor(
+            accent = tokens.accentSeedColor,
+            background = tokens.flatBackgroundColor,
+            isDark = tokens.isDark
+        )
+    }
+    val playlistSubtitleInk = remember(tokens.accentSeedColor, tokens.flatBackgroundColor, tokens.isDark) {
+        com.example.core.designsystem.SonoraColorEngine.playlistSubtitleColor(
+            accent = tokens.accentSeedColor,
+            background = tokens.flatBackgroundColor,
+            isDark = tokens.isDark
+        )
+    }
+    val totalDurationMs = remember(shownTracks) { shownTracks.sumOf { it.durationMs } }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -414,13 +438,14 @@ fun PlaylistDetailScreen(
                                 lineHeight = 44.sp,
                                 fontWeight = FontWeight.Black
                             ),
+                            color = playlistTitleInk,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${displayTracks.size} ${if (displayTracks.size == 1) "song" else "songs"} • ${formatDuration(totalDurationMs)}",
+                            text = "${shownTracks.size} ${if (shownTracks.size == 1) "song" else "songs"} • ${formatDuration(totalDurationMs)}",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = cs.onSurfaceVariant
+                            color = playlistSubtitleInk
                         )
 
                         Row(
@@ -465,17 +490,17 @@ fun PlaylistDetailScreen(
                     }
                 } else {
                     itemsIndexed(
-                        items = displayTracks,
-                        key = { idx, t -> "${listKey}_${t.id}_$idx" },
+                        items = shownTracks,
+                        key = { _, t -> "${listKey}_${t.id}_${t.fingerprint.take(10)}" },
                         contentType = { _, _ -> "playlist_track_row" }
                     ) { idx, track ->
-                        val itemKey = "${listKey}_${track.id}_$idx"
+                        val itemKey = "${listKey}_${track.id}_${track.fingerprint.take(10)}"
                         if (canReorder) {
                             ReorderableItem(reorderState, key = itemKey) { isDragging ->
                                 Surface(
-                                    shape = segmentedCardShape(idx, displayTracks.size, outerCorner = 22.dp, innerCorner = 8.dp),
+                                    shape = segmentedCardShape(idx, shownTracks.size, outerCorner = 22.dp, innerCorner = 8.dp),
                                     color = if (isDragging) cs.primaryContainer else cs.surfaceContainerLow,
-                                    onClick = { onPlayFromList(displayTracks, idx) },
+                                    onClick = { onPlayFromList(shownTracks, idx) },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -485,23 +510,40 @@ fun PlaylistDetailScreen(
                                         IconButton(
                                             onClick = {},
                                             modifier = Modifier.draggableHandle(
-                                                onDragStarted = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+                                                onDragStarted = {
+                                                    isDraggingTrack = true
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                },
+                                                onDragStopped = {
+                                                    isDraggingTrack = false
+                                                    if (target is PlaylistDetailTarget.User) {
+                                                        viewModel.hub.reorderPlaylistTracks(
+                                                            target.playlistId,
+                                                            localReorderTracks.map { it.fingerprint }
+                                                        )
+                                                    }
+                                                }
                                             )
                                         ) {
-                                            Icon(Icons.Rounded.DragHandle, contentDescription = "Reorder ${track.title}")
+                                            Icon(
+                                                Icons.Rounded.DragHandle,
+                                                contentDescription = "Reorder ${track.title}",
+                                                tint = if (isDragging) cs.onPrimaryContainer else playlistSubtitleInk
+                                            )
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 track.title,
                                                 style = MaterialTheme.typography.titleMedium,
                                                 fontWeight = FontWeight.SemiBold,
+                                                color = if (isDragging) cs.onPrimaryContainer else playlistTitleInk,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
                                                 track.subtitleLine,
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = cs.onSurfaceVariant,
+                                                color = if (isDragging) cs.onPrimaryContainer.copy(alpha = 0.8f) else playlistSubtitleInk,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -509,7 +551,7 @@ fun PlaylistDetailScreen(
                                         Text(
                                             formatDuration(track.durationMs),
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = cs.onSurfaceVariant,
+                                            color = if (isDragging) cs.onPrimaryContainer.copy(alpha = 0.8f) else playlistSubtitleInk,
                                             modifier = Modifier.padding(end = 10.dp)
                                         )
                                     }
@@ -546,10 +588,6 @@ fun PlaylistDetailScreen(
                     }
                 }
                 }
-                SonoraListTopShadow(
-                    scrollProgressProvider = lazyListState.topShadowProgressProvider(),
-                    modifier = Modifier.align(Alignment.TopCenter)
-                )
             }
         }
 

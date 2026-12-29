@@ -127,23 +127,29 @@ fun TrackStatsPopup(
     events: List<PlayEventEntity>,
     onDismiss: () -> Unit
 ) {
-    var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { visible = true }
-    val scale by animateFloatAsState(
-        targetValue = if (visible) 1f else 0.78f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "stats_popup_scale"
-    )
-    val alpha by animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "stats_popup_alpha"
-    )
+    val transitionState = remember { androidx.compose.animation.core.MutableTransitionState(false) }.apply {
+        targetState = true
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        androidx.compose.animation.AnimatedVisibility(
+            visibleState = transitionState,
+            enter = androidx.compose.animation.fadeIn(
+                animationSpec = androidx.compose.animation.core.tween(160)
+            ) + androidx.compose.animation.scaleIn(
+                initialScale = 0.88f,
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = 480f)
+            ),
+            exit = androidx.compose.animation.fadeOut(
+                animationSpec = androidx.compose.animation.core.tween(120)
+            ) + androidx.compose.animation.scaleOut(
+                targetScale = 0.90f,
+                animationSpec = androidx.compose.animation.core.tween(120)
+            )
+        ) {
         Surface(
             shape = RoundedCornerShape(32.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -155,11 +161,6 @@ fun TrackStatsPopup(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .heightIn(max = 580.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    this.alpha = alpha
-                }
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
@@ -266,6 +267,7 @@ fun TrackStatsPopup(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -690,7 +692,10 @@ fun SongInfoTagLibSheet(
     var details by remember(item.contentUri) { mutableStateOf<TagLibSongDetails?>(null) }
 
     LaunchedEffect(item.contentUri) {
-        details = TagLibHelper.readDetails(context, item.contentUri, item.formatExtension)
+        kotlinx.coroutines.delay(140L)
+        details = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            TagLibHelper.readDetails(context, item.contentUri, item.formatExtension)
+        }
     }
 
     ModalBottomSheet(

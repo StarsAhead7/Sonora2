@@ -240,10 +240,6 @@ fun SearchScreen(
                                 )
                             }
                         }
-                        SonoraListTopShadow(
-                            scrollProgressProvider = listState.topShadowProgressProvider(),
-                            modifier = Modifier.align(Alignment.TopCenter)
-                        )
                     }
                 }
             }

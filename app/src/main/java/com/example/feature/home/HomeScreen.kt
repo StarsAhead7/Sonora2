@@ -381,13 +381,6 @@ fun HomeScreen(
             }
         }
 
-        SonoraListTopShadow(
-            scrollProgressProvider = listState.topShadowProgressProvider(72f),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-        )
-
         val shownRecent = remember(recentlyAdded) { recentlyAdded.take(12) }
         val selectedTracks = remember(shownRecent, selectedTrackIds) {
             shownRecent.filter { it.id in selectedTrackIds }

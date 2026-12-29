@@ -198,10 +198,12 @@ fun SonoraPlayerOverlay(
     LaunchedEffect(queueIdentity, playback.queue.size, playback.currentIndex) {
         if (playback.queue.isNotEmpty()) {
             val safeIdx = playback.currentIndex.coerceIn(0, playback.queue.lastIndex)
-            if (displayedPage !in playback.queue.indices || kotlin.math.abs(safeIdx - displayedPage) > 2) {
-                displayedPage = safeIdx
-            }
+            displayedPage = safeIdx
             if (settledPage !in playback.queue.indices || kotlin.math.abs(safeIdx - settledPage) > 2) {
+                settledPage = safeIdx
+            } else if (settledPage != safeIdx) {
+                // Let the lightweight cover slide finish before updating the heavy full-screen background tint.
+                delay(320L)
                 settledPage = safeIdx
             }
         }

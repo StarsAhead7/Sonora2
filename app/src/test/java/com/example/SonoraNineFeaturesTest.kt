@@ -414,4 +414,66 @@ class SonoraNineFeaturesTest {
 
         composeTestRule.onNodeWithText("Row 0").assertIsDisplayed()
     }
+
+    @Test
+    fun playlistAccentTextColors_enforceHighContrastInBothDarkAndLightModes() {
+        val accents = listOf(
+            androidx.compose.ui.graphics.Color(0xFF00B8D4),
+            androidx.compose.ui.graphics.Color(0xFFFF5252),
+            androidx.compose.ui.graphics.Color(0xFF7C4DFF),
+            androidx.compose.ui.graphics.Color(0xFFFFC107)
+        )
+        for (accent in accents) {
+            val darkBg = com.example.core.designsystem.SonoraColorEngine.mainFlatBackground(accent, isDark = true)
+            val darkTitle = com.example.core.designsystem.SonoraColorEngine.playlistTitleColor(accent, darkBg, isDark = true)
+            val darkSub = com.example.core.designsystem.SonoraColorEngine.playlistSubtitleColor(accent, darkBg, isDark = true)
+            assertTrue(
+                "Dark playlist title contrast too low for $accent",
+                com.example.core.designsystem.SonoraColorEngine.contrastRatio(darkTitle, darkBg) >= 4.5f
+            )
+            assertTrue(
+                "Dark playlist subtitle contrast too low for $accent",
+                com.example.core.designsystem.SonoraColorEngine.contrastRatio(darkSub, darkBg) >= 4.5f
+            )
+
+            val lightBg = com.example.core.designsystem.SonoraColorEngine.mainFlatBackground(accent, isDark = false)
+            val lightTitle = com.example.core.designsystem.SonoraColorEngine.playlistTitleColor(accent, lightBg, isDark = false)
+            val lightSub = com.example.core.designsystem.SonoraColorEngine.playlistSubtitleColor(accent, lightBg, isDark = false)
+            assertTrue(
+                "Light playlist title contrast too low for $accent",
+                com.example.core.designsystem.SonoraColorEngine.contrastRatio(lightTitle, lightBg) >= 4.5f
+            )
+            assertTrue(
+                "Light playlist subtitle contrast too low for $accent",
+                com.example.core.designsystem.SonoraColorEngine.contrastRatio(lightSub, lightBg) >= 4.5f
+            )
+        }
+    }
+
+    @Test
+    fun cornerLightBulbOverlay_rendersAboveContentWithoutBlockingClicks() {
+        var clicked = false
+        var trackId by mutableStateOf(1L)
+        composeTestRule.setContent {
+            SonoraTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    androidx.compose.material3.Button(onClick = { clicked = true }) {
+                        Text("Tap underneath")
+                    }
+                    com.example.core.designsystem.SonoraCornerLightBulbOverlay(
+                        trackKey = trackId,
+                        accentColor = androidx.compose.ui.graphics.Color(0xFF29B6F6),
+                        isDark = true,
+                        reduceMotion = false
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithText("Tap underneath").performClick()
+        assertTrue("Lightbulb overlay must never intercept touches", clicked)
+        trackId = 2L
+        composeTestRule.waitForIdle()
+    }
 }
+

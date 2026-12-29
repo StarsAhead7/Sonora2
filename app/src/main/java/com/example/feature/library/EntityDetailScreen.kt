@@ -931,15 +931,6 @@ fun EntityDetailScreen(
                 )
             }
         }
-        SonoraListTopShadow(
-            scrollProgressProvider = { ((collapseProgress - 0.85f) / 0.15f).coerceIn(0f, 1f) },
-            baseColor = pageBg,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = COLLAPSED_BAR_HEIGHT)
-                .zIndex(19f)
-        )
 
         // Multi-select pill (hoisted to root overlay replacing bottom bar with spring enter / 200ms exit).
         SonoraSelectionActionBar(

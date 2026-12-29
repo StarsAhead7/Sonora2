@@ -103,7 +103,10 @@ fun QueueSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val listState = rememberLazyListState()
+    val initialScrollIdx = remember(queue.size, currentIndex) {
+        if (queue.isEmpty()) 0 else (currentIndex - 1).coerceIn(0, queue.lastIndex)
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialScrollIdx)
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     val tokens = SonoraTheme.tokens
@@ -139,12 +142,7 @@ fun QueueSheet(
         }
     }
 
-    // Auto-scroll to current song once on open (never during drag).
-    LaunchedEffect(Unit) {
-        if (currentIndex > 2 && currentIndex < queue.size) {
-            listState.scrollToItem((currentIndex - 1).coerceAtLeast(0))
-        }
-    }
+    // Initial position is already set via rememberLazyListState(initialFirstVisibleItemIndex) for zero post-open jump.
 
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->
         if (dragStartIndex == -1) dragStartIndex = from.index
@@ -537,11 +535,6 @@ fun QueueSheet(
                         }
                     }
                 }
-                SonoraListTopShadow(
-                    scrollProgressProvider = listState.topShadowProgressProvider(),
-                    baseColor = cs.surfaceContainerLow,
-                    modifier = Modifier.align(Alignment.TopCenter)
-                )
             }
 
             SonoraSelectionActionBar(
