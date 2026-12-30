@@ -103,6 +103,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
@@ -188,7 +189,10 @@ data class NowPlayingCallbacks(
     val onOpenSongInfo: () -> Unit,
     val onOpenDesignPicker: () -> Unit = {},
     val onOpenArtist: (String) -> Unit,
-    val onOpenAlbum: (String) -> Unit
+    val onOpenAlbum: (String) -> Unit,
+    val onRestartTrack: () -> Unit = { onSeekTo(0L) },
+    val onOpenGenre: (String) -> Unit = {},
+    val onSetRatingHalfStars: ((Int) -> Unit)? = null
 )
 
 @Stable
@@ -198,6 +202,11 @@ class NowPlayingStageContext(
     flipMode: CoverFlipMode = CoverFlipMode.NONE,
     lyricSnippet: String? = null,
     genre: String = "",
+    composer: String = "",
+    albumArtist: String = "",
+    trackNumber: Int? = null,
+    discNumber: Int? = null,
+    personalState: com.example.core.library.data.db.TrackPersonalStateEntity? = null,
     heartBurstCounter: Int = 0,
     rippleCounter: Int = 0,
     queue: List<QueueItem> = emptyList(),
@@ -220,6 +229,11 @@ class NowPlayingStageContext(
     var flipMode by mutableStateOf(flipMode)
     var lyricSnippet by mutableStateOf(lyricSnippet)
     var genre by mutableStateOf(genre)
+    var composer by mutableStateOf(composer)
+    var albumArtist by mutableStateOf(albumArtist)
+    var trackNumber by mutableStateOf(trackNumber)
+    var discNumber by mutableStateOf(discNumber)
+    var personalState by mutableStateOf(personalState)
     var heartBurstCounter by mutableIntStateOf(heartBurstCounter)
     var rippleCounter by mutableIntStateOf(rippleCounter)
     var queue by mutableStateOf(queue, referentialEqualityPolicy())
@@ -504,7 +518,6 @@ private fun SeekBarBlock(
     val stageCtx = LocalNowPlayingStageContext.current
     var seeking by remember { mutableStateOf(false) }
     var frac by remember { mutableFloatStateOf(0f) }
-    var pendingSeekTargetMs by remember { mutableStateOf<Long?>(null) }
     val activeItem = playback.currentItem
     val activeInstanceId = activeItem?.instanceId ?: 0L
     val isShowingActiveTrack = displayedItem == null ||
@@ -521,26 +534,11 @@ private fun SeekBarBlock(
         0L
     }
 
-    // Clear pending seek target on track change or once player position catches up.
     LaunchedEffect(activeInstanceId) {
-        pendingSeekTargetMs = null
         seeking = false
     }
-    LaunchedEffect(pendingSeekTargetMs, livePosMs) {
-        val target = pendingSeekTargetMs ?: return@LaunchedEffect
-        if (kotlin.math.abs(livePosMs - target) < 1200L) {
-            pendingSeekTargetMs = null
-        } else {
-            kotlinx.coroutines.delay(1500L)
-            if (pendingSeekTargetMs == target) pendingSeekTargetMs = null
-        }
-    }
 
-    val effectivePosMs = when {
-        !isShowingActiveTrack -> 0L
-        pendingSeekTargetMs != null -> pendingSeekTargetMs!!
-        else -> livePosMs
-    }
+    val effectivePosMs = if (isShowingActiveTrack) livePosMs else 0L
     val value = if (seeking) frac else (effectivePosMs.toFloat() / dur).coerceIn(0f, 1f)
     val loopStart = if (isShowingActiveTrack) playback.loopStartMs?.let { (it.toFloat() / dur).coerceIn(0f, 1f) } else null
     val loopEnd = if (isShowingActiveTrack) playback.loopEndMs?.let { (it.toFloat() / dur).coerceIn(0f, 1f) } else null
@@ -550,7 +548,6 @@ private fun SeekBarBlock(
             onValueChange = { seeking = true; frac = it },
             onValueChangeFinished = {
                 val targetMs = (frac * dur).toLong().coerceIn(0L, dur)
-                pendingSeekTargetMs = targetMs
                 seeking = false
                 onSeekTo(targetMs)
             },
@@ -561,7 +558,8 @@ private fun SeekBarBlock(
             enabled = true,
             bookmarkFractions = if (isShowingActiveTrack) stageCtx.bookmarkFractions else emptyList(),
             loopStartFraction = loopStart,
-            loopEndFraction = loopEnd
+            loopEndFraction = loopEnd,
+            trackKey = activeInstanceId
         )
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(formatDuration(if (seeking) (frac * dur).toLong() else effectivePosMs), style = MaterialTheme.typography.bodySmall.copy(fontFamily = SonoraMonoFont), color = tint)
@@ -625,20 +623,27 @@ private fun TransportControls(
         val pressed by playInter.collectIsPressedAsState()
         val showPause = playback.playWhenReady
         val playCorner by animateDpAsState(if (pressed) 18.dp else if (showPause) 24.dp else 36.dp, motion.expressiveSpring(), label = "play_corner")
-        Surface(
-            shape = if (widePlayPill) RoundedCornerShape(playCorner) else playShape,
-            color = MaterialTheme.colorScheme.primary,
-            enabled = LocalNowPlayingStageContext.current.controlsEnabled,
-            onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); cb.onTogglePlayPause() },
-            interactionSource = playInter,
+        val resolvedPlayShape = if (widePlayPill) RoundedCornerShape(playCorner) else playShape
+        val playEnabled = LocalNowPlayingStageContext.current.controlsEnabled
+        Box(
             modifier = (if (widePlayPill) Modifier.height(68.dp).weight(1f) else Modifier.size(76.dp))
                 .instantBouncyPress(playInter, 0.88f)
-                .testTag("np_play_pause_button")
+                .clip(resolvedPlayShape)
+                .background(MaterialTheme.colorScheme.primary)
+                .combinedClickable(
+                    enabled = playEnabled,
+                    interactionSource = playInter,
+                    indication = androidx.compose.material3.ripple(bounded = true),
+                    onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); cb.onTogglePlayPause() },
+                    onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); cb.onRestartTrack() }
+                )
+                .testTag("np_play_pause_button"),
+            contentAlignment = Alignment.Center
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
                 Icon(
                     if (showPause) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (showPause) "Pause" else "Play",
+                    contentDescription = if (showPause) "Pause (hold to restart)" else "Play (hold to restart)",
                     tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(34.dp)
                 )
@@ -828,8 +833,22 @@ private fun QueueCoverPager(
     var stageWidth by remember { mutableStateOf(1f) }
     val progress = remember { androidx.compose.animation.core.Animatable(1f) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val activeTransition = remember(configuredTransition, current.instanceId) {
-        resolveTrackTransition(configuredTransition, safeTarget)
+    var lastRandomTransition by remember { mutableStateOf<TrackTransitionId?>(null) }
+    var activeTransition by remember(configuredTransition) {
+        mutableStateOf(
+            if (configuredTransition == TrackTransitionId.RANDOM) {
+                pickNextRandomTransition(lastRandomTransition).also { lastRandomTransition = it }
+            } else {
+                configuredTransition
+            }
+        )
+    }
+    fun pickTransitionForChange() {
+        val next = resolveTrackTransitionStyle(configuredTransition, lastRandomTransition)
+        if (configuredTransition == TrackTransitionId.RANDOM) {
+            lastRandomTransition = next
+        }
+        activeTransition = next
     }
     val latestQueue by rememberUpdatedState(queue)
     val latestOnSelect by rememberUpdatedState(stageCtx.onSelectQueueIndex)
@@ -861,6 +880,7 @@ private fun QueueCoverPager(
             safeTarget > old -> 1f
             else -> -1f
         }
+        pickTransitionForChange()
         dragging = false
         other = current
         current = targetItem
@@ -875,7 +895,12 @@ private fun QueueCoverPager(
 
     val swipe = Modifier.pointerInput(Unit) {
         detectHorizontalDragGestures(
-            onDragStart = { dragFraction = 0f; dragging = true; other = null },
+            onDragStart = {
+                dragFraction = 0f
+                dragging = true
+                other = null
+                pickTransitionForChange()
+            },
             onDragCancel = { dragging = false; dragFraction = 0f; other = null },
             onDragEnd = {
                 val neighbor = other
@@ -919,8 +944,14 @@ private fun QueueCoverPager(
         for (artItem in listOfNotNull(other, shownCurrent)) {
             androidx.compose.runtime.key(artItem.instanceId) {
                 val isCurrent = artItem.instanceId == current.instanceId
+                val isIncoming = if (dragging) !isCurrent else isCurrent
+                val layerZ = if (activeTransition == TrackTransitionId.CARD_TOSS) {
+                    if (isIncoming) 0f else 1f
+                } else {
+                    if (isIncoming) 1f else 0f
+                }
                 val coverMod = (if (sizeDp != null) Modifier.size(sizeDp.dp) else Modifier.fillMaxSize())
-                    .graphicsLayer {
+                    .then(Modifier.graphicsLayer {
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                         // 0 = centered, +1 = fully out to the left, -1 = fully out to the right.
                         val pageOffset = when {
@@ -928,83 +959,27 @@ private fun QueueCoverPager(
                             isCurrent -> direction * (progress.value - 1f)
                             else -> direction * progress.value
                         }.coerceIn(-1f, 1f)
-                        val absOffset = abs(pageOffset)
                         val entranceScale = stageCtx.coverEntranceScaleProvider()
-                        if (reduceMotion || absOffset < 0.001f) {
+                        if (reduceMotion) {
+                            translationX = 0f
+                            translationY = 0f
+                            rotationX = 0f
+                            rotationY = 0f
+                            rotationZ = 0f
                             scaleX = entranceScale
                             scaleY = entranceScale
+                            alpha = if (isIncoming) 1f else 0f
                             return@graphicsLayer
                         }
-                    when (activeTransition) {
-                        TrackTransitionId.SLIDE, TrackTransitionId.RANDOM -> {
-                            val s = lerp(1f, 0.90f, absOffset) * entranceScale
-                            scaleX = s
-                            scaleY = s
-                            translationX = pageOffset * -10.dp.toPx()
-                            alpha = lerp(1f, 0.85f, absOffset)
-                        }
-                        TrackTransitionId.CUBE -> {
-                            cameraDistance = 16f * density
-                            transformOrigin = TransformOrigin(if (pageOffset < 0f) 0f else 1f, 0.5f)
-                            rotationY = pageOffset * -58f
-                            val s = lerp(1f, 0.92f, absOffset) * entranceScale
-                            scaleX = s
-                            scaleY = s
-                            alpha = lerp(1f, 0.40f, absOffset)
-                        }
-                        TrackTransitionId.FLIP -> {
-                            cameraDistance = 16f * density
-                            rotationY = pageOffset * 88f
-                            val s = lerp(1f, 0.86f, absOffset) * entranceScale
-                            scaleX = s
-                            scaleY = s
-                            alpha = if (absOffset > 0.50f) lerp(1f, 0f, (absOffset - 0.50f) * 2f) else 1f
-                        }
-                        TrackTransitionId.SHAPE_MORPH -> {
-                            // GPU-only shrink/tilt pulse keeping the pre-clipped cover shape intact (no outline thrashing).
-                            val s = lerp(1f, 0.78f, absOffset) * entranceScale
-                            scaleX = s
-                            scaleY = s
-                            rotationZ = pageOffset * -10f
-                            alpha = lerp(1f, 0.56f, absOffset)
-                        }
-                        TrackTransitionId.ZOOM_THROUGH -> {
-                            val s = if (pageOffset >= 0f) {
-                                lerp(1f, 1.24f, absOffset) * entranceScale
-                            } else {
-                                lerp(1f, 0.74f, absOffset) * entranceScale
-                            }
-                            scaleX = s
-                            scaleY = s
-                            translationX = pageOffset * size.width * 0.42f
-                            alpha = lerp(1f, 0f, absOffset)
-                        }
-                        TrackTransitionId.CARD_TOSS -> {
-                            rotationZ = pageOffset * -18f
-                            translationY = absOffset * 38.dp.toPx()
-                            val s = lerp(1f, 0.86f, absOffset) * entranceScale
-                            scaleX = s
-                            scaleY = s
-                            alpha = lerp(1f, 0.62f, absOffset)
-                        }
-                        TrackTransitionId.VINYL_SWAP -> {
-                            rotationZ = pageOffset * -50f
-                            translationY = -absOffset * 20.dp.toPx()
-                            val s = lerp(1f, 0.84f, absOffset) * entranceScale
-                            scaleX = s
-                            scaleY = s
-                            alpha = lerp(1f, 0.58f, absOffset)
-                        }
-                        TrackTransitionId.DISSOLVE -> {
-                            translationX = pageOffset * stageWidth
-                            val s = lerp(1f, 1.05f, absOffset) * entranceScale
-                            scaleX = s
-                            scaleY = s
-                            alpha = (1f - absOffset * 1.15f).coerceIn(0f, 1f)
-                        }
-                    }
-                        translationX += -pageOffset * stageWidth
-                    }
+                        applyTrackTransition(
+                            style = activeTransition,
+                            offset = pageOffset,
+                            isIncoming = isIncoming,
+                            stageWidth = stageWidth,
+                            entranceScale = entranceScale
+                        )
+                    })
+                    .then(Modifier.zIndex(layerZ))
                 GestureAwareArtworkBox(
                     item = artItem,
                     shape = shape,
@@ -1326,82 +1301,28 @@ private fun ExpressiveTitleBlock(
     cb: NowPlayingCallbacks,
     controlsEntryProvider: () -> Float
 ) {
-    val controlsEnabled = LocalNowPlayingStageContext.current.controlsEnabled
+    val stageCtx = LocalNowPlayingStageContext.current
     val colors = rememberExpressiveColors()
-    val onBg = colors.onBg
-    val onBgMuted = colors.onBgMuted
-    val softChipBg = colors.softChipBg
-            // Title, artist, album & mood strip enter with motion (24dp rise + fade from progress 0.4)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 22.dp)
-                    .nowPlayingContentEntry(controlsEntryProvider),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.headlineLarge.copy(
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 30.sp,
-                        lineHeight = 35.sp,
-                        letterSpacing = (-0.5).sp
-                    ),
-                    color = onBg,
-                    textAlign = TextAlign.Center,
-                    minLines = 2,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = item.artist.ifBlank { "Unknown artist" },
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 17.sp
-                        ),
-                        color = onBgMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(enabled = controlsEnabled && item.artist.isNotBlank()) { cb.onOpenArtist(item.artist) }
-                    )
-                    if (item.album.isNotBlank()) {
-                        Text(
-                            text = "•",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = onBgMuted.copy(alpha = 0.65f)
-                        )
-                        Text(
-                            text = item.album,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp
-                            ),
-                            color = onBgMuted.copy(alpha = 0.86f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.clickable(enabled = controlsEnabled) { cb.onOpenAlbum(item.album) }
-                        )
-                    }
-                }
-
-                // Moods, tags, and note preview (hidden when empty)
-                if (!meta.isEmpty) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    SongMetaPreviewStrip(
-                        meta = meta,
-                        onEdit = cb.onOpenOrganize,
-                        onColor = onBg,
-                        containerColor = softChipBg
-                    )
-                }
-            }
+    NowPlayingInfoBlock(
+        item = item,
+        meta = meta,
+        cb = cb,
+        designId = NowPlayingDesignId.EXPRESSIVE.id,
+        personalState = stageCtx.personalState,
+        genre = stageCtx.genre,
+        composer = stageCtx.composer,
+        albumArtist = stageCtx.albumArtist,
+        trackNumber = stageCtx.trackNumber,
+        discNumber = stageCtx.discNumber,
+        onSetRatingHalfStars = cb.onSetRatingHalfStars,
+        onOpenGenre = cb.onOpenGenre,
+        textColor = colors.onBg,
+        mutedColor = colors.onBgMuted,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 22.dp)
+            .nowPlayingContentEntry(controlsEntryProvider)
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1446,20 +1367,29 @@ private fun ExpressiveControlsBlock(
                     motion.expressiveSpring(),
                     label = "exp_play_corner"
                 )
-                Surface(
-                    shape = RoundedCornerShape(playCorner),
-                    color = activePillBg,
-                    enabled = controlsEnabled,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        cb.onTogglePlayPause()
-                    },
-                    interactionSource = playInter,
+                val playShapeExp = RoundedCornerShape(playCorner)
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .height(74.dp)
                         .instantBouncyPress(playInter, 0.88f)
-                        .testTag("np_play_pause_button")
+                        .clip(playShapeExp)
+                        .background(activePillBg)
+                        .combinedClickable(
+                            enabled = controlsEnabled,
+                            interactionSource = playInter,
+                            indication = androidx.compose.material3.ripple(bounded = true),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                cb.onTogglePlayPause()
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                cb.onRestartTrack()
+                            }
+                        )
+                        .testTag("np_play_pause_button"),
+                    contentAlignment = Alignment.Center
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1467,7 +1397,7 @@ private fun ExpressiveControlsBlock(
                     ) {
                         Icon(
                             imageVector = if (showPause) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (showPause) "Pause" else "Play",
+                            contentDescription = if (showPause) "Pause (hold to restart)" else "Play (hold to restart)",
                             tint = onActivePill,
                             modifier = Modifier.size(32.dp)
                         )
@@ -1713,11 +1643,20 @@ private fun MinimalDesign(playback: PlaybackUiState, item: QueueItem, fwd: Boole
         Spacer(modifier = Modifier.weight(1f))
         ArtStage(item, fwd, 240, shape = RoundedCornerShape(28.dp))
         Spacer(modifier = Modifier.height(30.dp))
-        TappableTitleArtist(item, cb)
-        if (!meta.isEmpty) {
-            Spacer(modifier = Modifier.height(10.dp))
-            SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize)
-        }
+        NowPlayingInfoBlock(
+            item = item,
+            meta = meta,
+            cb = cb,
+            designId = NowPlayingDesignId.MINIMAL.id,
+            personalState = LocalNowPlayingStageContext.current.personalState,
+            genre = LocalNowPlayingStageContext.current.genre,
+            composer = LocalNowPlayingStageContext.current.composer,
+            albumArtist = LocalNowPlayingStageContext.current.albumArtist,
+            trackNumber = LocalNowPlayingStageContext.current.trackNumber,
+            discNumber = LocalNowPlayingStageContext.current.discNumber,
+            onSetRatingHalfStars = cb.onSetRatingHalfStars,
+            onOpenGenre = cb.onOpenGenre
+        )
         Spacer(modifier = Modifier.height(22.dp))
         SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
         Spacer(modifier = Modifier.height(20.dp))
@@ -1749,8 +1688,22 @@ private fun FullCoverDesign(playback: PlaybackUiState, item: QueueItem, @Suppres
             Spacer(modifier = Modifier.weight(1f))
             GlassSurface(shape = RoundedCornerShape(30.dp), tintColor = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TappableTitleArtist(item, cb, textAlign = TextAlign.Start)
-                    SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize)
+                    val fcStage = LocalNowPlayingStageContext.current
+                    NowPlayingInfoBlock(
+                        item = item,
+                        meta = meta,
+                        cb = cb,
+                        designId = NowPlayingDesignId.FULL_COVER.id,
+                        personalState = fcStage.personalState,
+                        genre = fcStage.genre,
+                        composer = fcStage.composer,
+                        albumArtist = fcStage.albumArtist,
+                        trackNumber = fcStage.trackNumber,
+                        discNumber = fcStage.discNumber,
+                        onSetRatingHalfStars = cb.onSetRatingHalfStars,
+                        onOpenGenre = cb.onOpenGenre,
+                        overrideAlignment = com.example.core.library.sorting.InfoAlignment.START
+                    )
                     SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
                     TransportControls(playback, cb, widePlayPill = false)
                     UtilityActionStrip(playback, cb, hasLyrics)
@@ -1789,11 +1742,21 @@ private fun VinylDesign(playback: PlaybackUiState, item: QueueItem, fwd: Boolean
             Box(modifier = Modifier.size(20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface))
         }
         Spacer(modifier = Modifier.weight(0.5f))
-        TappableTitleArtist(item, cb)
-        if (!meta.isEmpty) {
-            Spacer(modifier = Modifier.height(10.dp))
-            SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize)
-        }
+        val vStage = LocalNowPlayingStageContext.current
+        NowPlayingInfoBlock(
+            item = item,
+            meta = meta,
+            cb = cb,
+            designId = NowPlayingDesignId.VINYL_TURNTABLE.id,
+            personalState = vStage.personalState,
+            genre = vStage.genre,
+            composer = vStage.composer,
+            albumArtist = vStage.albumArtist,
+            trackNumber = vStage.trackNumber,
+            discNumber = vStage.discNumber,
+            onSetRatingHalfStars = cb.onSetRatingHalfStars,
+            onOpenGenre = cb.onOpenGenre
+        )
         Spacer(modifier = Modifier.height(16.dp))
         SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
         Spacer(modifier = Modifier.height(12.dp))
@@ -1835,11 +1798,21 @@ private fun CassetteDesign(playback: PlaybackUiState, item: QueueItem, fwd: Bool
             }
         }
         Spacer(modifier = Modifier.weight(0.45f))
-        TappableTitleArtist(item, cb)
-        if (!meta.isEmpty) {
-            Spacer(modifier = Modifier.height(10.dp))
-            SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize)
-        }
+        val cStage = LocalNowPlayingStageContext.current
+        NowPlayingInfoBlock(
+            item = item,
+            meta = meta,
+            cb = cb,
+            designId = NowPlayingDesignId.CASSETTE.id,
+            personalState = cStage.personalState,
+            genre = cStage.genre,
+            composer = cStage.composer,
+            albumArtist = cStage.albumArtist,
+            trackNumber = cStage.trackNumber,
+            discNumber = cStage.discNumber,
+            onSetRatingHalfStars = cb.onSetRatingHalfStars,
+            onOpenGenre = cb.onOpenGenre
+        )
         Spacer(modifier = Modifier.height(16.dp))
         SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
         Spacer(modifier = Modifier.height(14.dp))
@@ -1912,11 +1885,21 @@ private fun CardStackDesign(playback: PlaybackUiState, item: QueueItem, fwd: Boo
             ArtStage(item, fwd, 264, shape = RoundedCornerShape(32.dp))
         }
         Spacer(modifier = Modifier.weight(0.5f))
-        TappableTitleArtist(item, cb)
-        if (!meta.isEmpty) {
-            Spacer(modifier = Modifier.height(10.dp))
-            SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize)
-        }
+        val csStage = LocalNowPlayingStageContext.current
+        NowPlayingInfoBlock(
+            item = item,
+            meta = meta,
+            cb = cb,
+            designId = NowPlayingDesignId.CARD_STACK.id,
+            personalState = csStage.personalState,
+            genre = csStage.genre,
+            composer = csStage.composer,
+            albumArtist = csStage.albumArtist,
+            trackNumber = csStage.trackNumber,
+            discNumber = csStage.discNumber,
+            onSetRatingHalfStars = cb.onSetRatingHalfStars,
+            onOpenGenre = cb.onOpenGenre
+        )
         Spacer(modifier = Modifier.height(16.dp))
         SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
         Spacer(modifier = Modifier.height(12.dp))
@@ -1949,14 +1932,22 @@ private fun BigTypographyDesign(playback: PlaybackUiState, item: QueueItem, fwd:
                     }
                 }
             }
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.displayLarge.copy(fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.ExtraBold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis
+            val btStage = LocalNowPlayingStageContext.current
+            NowPlayingInfoBlock(
+                item = item,
+                meta = meta,
+                cb = cb,
+                designId = NowPlayingDesignId.BIG_TYPOGRAPHY.id,
+                personalState = btStage.personalState,
+                genre = btStage.genre,
+                composer = btStage.composer,
+                albumArtist = btStage.albumArtist,
+                trackNumber = btStage.trackNumber,
+                discNumber = btStage.discNumber,
+                onSetRatingHalfStars = cb.onSetRatingHalfStars,
+                onOpenGenre = cb.onOpenGenre,
+                overrideAlignment = com.example.core.library.sorting.InfoAlignment.START
             )
-            SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize)
         }
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
@@ -1999,9 +1990,22 @@ private fun LyricsFirstDesign(playback: PlaybackUiState, item: QueueItem, lyricS
                 )
             }
         }
-        if (!meta.isEmpty) {
-            SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize, modifier = Modifier.padding(bottom = 8.dp))
-        }
+        val lfStage = LocalNowPlayingStageContext.current
+        NowPlayingInfoBlock(
+            item = item,
+            meta = meta,
+            cb = cb,
+            designId = NowPlayingDesignId.LYRICS_FIRST.id,
+            personalState = lfStage.personalState,
+            genre = lfStage.genre,
+            composer = lfStage.composer,
+            albumArtist = lfStage.albumArtist,
+            trackNumber = lfStage.trackNumber,
+            discNumber = lfStage.discNumber,
+            onSetRatingHalfStars = cb.onSetRatingHalfStars,
+            onOpenGenre = cb.onOpenGenre,
+            modifier = Modifier.padding(bottom = 6.dp)
+        )
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)
             TransportControls(playback, cb, widePlayPill = false)
@@ -2070,8 +2074,20 @@ private fun GestureOnlyDesign(playback: PlaybackUiState, item: QueueItem, fwd: B
             TopHeader("Gesture", item, cb)
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 ArtStage(item, fwd, 290)
-                TappableTitleArtist(item, cb)
-                SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize)
+                NowPlayingInfoBlock(
+                    item = item,
+                    meta = meta,
+                    cb = cb,
+                    designId = NowPlayingDesignId.GESTURE_ONLY.id,
+                    personalState = stageCtx.personalState,
+                    genre = stageCtx.genre,
+                    composer = stageCtx.composer,
+                    albumArtist = stageCtx.albumArtist,
+                    trackNumber = stageCtx.trackNumber,
+                    discNumber = stageCtx.discNumber,
+                    onSetRatingHalfStars = cb.onSetRatingHalfStars,
+                    onOpenGenre = cb.onOpenGenre
+                )
                 Text(
                     "Tap: ${g.singleTap.label} · Double: ${g.doubleTap.label} · Hold: ${g.longPress.label} · Swipe track",
                     style = MaterialTheme.typography.bodySmall,
@@ -2097,19 +2113,26 @@ private fun SplitControlsDesign(playback: PlaybackUiState, item: QueueItem, fwd:
         TopHeader("One-handed", item, cb)
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             ArtStage(item, fwd, 148)
+            val scStage = LocalNowPlayingStageContext.current
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TappableTitleArtist(item, cb, textAlign = TextAlign.Start)
-                Text(
-                    text = "${item.formatExtension.uppercase().ifBlank { "AUDIO" }} · ${formatDuration(playback.durationMs)}",
-                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = SonoraMonoFont),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                NowPlayingInfoBlock(
+                    item = item,
+                    meta = meta,
+                    cb = cb,
+                    designId = NowPlayingDesignId.SPLIT_CONTROLS.id,
+                    personalState = scStage.personalState,
+                    genre = scStage.genre,
+                    composer = scStage.composer,
+                    albumArtist = scStage.albumArtist,
+                    trackNumber = scStage.trackNumber,
+                    discNumber = scStage.discNumber,
+                    onSetRatingHalfStars = cb.onSetRatingHalfStars,
+                    onOpenGenre = cb.onOpenGenre,
+                    overrideAlignment = com.example.core.library.sorting.InfoAlignment.START
                 )
             }
         }
         Spacer(modifier = Modifier.weight(1f))
-        if (!meta.isEmpty) {
-            SongMetaPreviewStrip(meta, onEdit = cb.onOpenOrganize, modifier = Modifier.padding(bottom = 10.dp))
-        }
         GlassSurface(shape = RoundedCornerShape(30.dp), tintColor = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SeekBarBlock(playback, cb.onSeekTo, displayedItem = item)

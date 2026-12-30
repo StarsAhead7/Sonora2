@@ -93,6 +93,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import kotlin.math.abs
 import com.example.core.designsystem.AlbumArtGestureAction
 import com.example.core.designsystem.AmbientEffectId
@@ -122,6 +123,7 @@ import com.example.core.designsystem.sonoraPreviewBodyFont
 import com.example.core.designsystem.sonoraPreviewDisplayFont
 import com.example.core.library.tags.MultiValueConfig
 import com.example.feature.player.SonoraProgressBar
+import com.example.feature.player.applyTrackTransition
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -632,29 +634,21 @@ private fun TrackTransitionLivePreview(
     val cs = MaterialTheme.colorScheme
     val progress = remember { Animatable(0f) }
     var replayKey by remember { mutableStateOf(0) }
+    var lastRandom by remember { mutableStateOf<TrackTransitionId?>(null) }
     val resolved = remember(transition, replayKey) {
         if (transition == TrackTransitionId.RANDOM) {
-            val pool = TrackTransitionId.entries.filter { it != TrackTransitionId.RANDOM }
-            pool[replayKey % pool.size]
-        } else transition
+            com.example.feature.player.pickNextRandomTransition(lastRandom).also { lastRandom = it }
+        } else {
+            transition
+        }
     }
     LaunchedEffect(transition, replayKey, reduceMotion) {
         if (reduceMotion) {
-            progress.snapTo(0f)
+            progress.snapTo(1f)
             return@LaunchedEffect
         }
         progress.snapTo(0f)
-        val spec = when (resolved) {
-            TrackTransitionId.SLIDE, TrackTransitionId.RANDOM ->
-                spring<Float>(dampingRatio = 0.84f, stiffness = 300f)
-            TrackTransitionId.CARD_TOSS ->
-                spring<Float>(dampingRatio = 0.70f, stiffness = 280f)
-            TrackTransitionId.DISSOLVE ->
-                tween<Float>(520, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f))
-            else ->
-                tween<Float>(560, easing = FastOutSlowInEasing)
-        }
-        progress.animateTo(1f, animationSpec = spec)
+        progress.animateTo(1f, animationSpec = tween<Float>(520, easing = FastOutSlowInEasing))
     }
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -672,57 +666,20 @@ private fun TrackTransitionLivePreview(
                 contentAlignment = Alignment.Center
             ) {
                 val p = progress.value
+                val outgoingZ = if (resolved == TrackTransitionId.CARD_TOSS) 1f else 0f
+                val incomingZ = if (resolved == TrackTransitionId.CARD_TOSS) 0f else 1f
                 // Outgoing cover
                 Box(
                     modifier = Modifier
                         .size(56.dp)
+                        .zIndex(outgoingZ)
                         .graphicsLayer {
-                            cameraDistance = 16f * density
-                            val outOffset = p
-                            when (resolved) {
-                                TrackTransitionId.SLIDE, TrackTransitionId.RANDOM -> {
-                                    translationX = -outOffset * 58.dp.toPx()
-                                    val s = lerp(1f, 0.86f, outOffset)
-                                    scaleX = s; scaleY = s
-                                    alpha = 1f - outOffset
-                                }
-                                TrackTransitionId.CUBE -> {
-                                    transformOrigin = TransformOrigin(1f, 0.5f)
-                                    rotationY = outOffset * -78f
-                                    translationX = -outOffset * 40.dp.toPx()
-                                    alpha = lerp(1f, 0.2f, outOffset)
-                                }
-                                TrackTransitionId.FLIP -> {
-                                    rotationY = outOffset * 110f
-                                    alpha = if (outOffset > 0.5f) 0f else 1f
-                                }
-                                TrackTransitionId.SHAPE_MORPH -> {
-                                    val s = lerp(1f, 0.7f, outOffset)
-                                    scaleX = s; scaleY = s
-                                    rotationZ = -outOffset * 12f
-                                    alpha = 1f - outOffset
-                                }
-                                TrackTransitionId.ZOOM_THROUGH -> {
-                                    val s = lerp(1f, 1.32f, outOffset)
-                                    scaleX = s; scaleY = s
-                                    alpha = 1f - outOffset
-                                }
-                                TrackTransitionId.CARD_TOSS -> {
-                                    rotationZ = -outOffset * 22f
-                                    translationY = outOffset * 32.dp.toPx()
-                                    alpha = 1f - outOffset
-                                }
-                                TrackTransitionId.VINYL_SWAP -> {
-                                    rotationZ = -outOffset * 65f
-                                    translationY = -outOffset * 18.dp.toPx()
-                                    alpha = 1f - outOffset
-                                }
-                                TrackTransitionId.DISSOLVE -> {
-                                    val s = lerp(1f, 1.06f, outOffset)
-                                    scaleX = s; scaleY = s
-                                    alpha = 1f - outOffset
-                                }
-                            }
+                            applyTrackTransition(
+                                style = resolved,
+                                offset = p,
+                                isIncoming = false,
+                                stageWidth = 58.dp.toPx()
+                            )
                         }
                         .clip(RoundedCornerShape(14.dp))
                         .background(Brush.linearGradient(listOf(cs.secondary, cs.tertiary)))
@@ -731,53 +688,14 @@ private fun TrackTransitionLivePreview(
                 Box(
                     modifier = Modifier
                         .size(56.dp)
+                        .zIndex(incomingZ)
                         .graphicsLayer {
-                            cameraDistance = 16f * density
-                            val inOffset = 1f - p
-                            when (resolved) {
-                                TrackTransitionId.SLIDE, TrackTransitionId.RANDOM -> {
-                                    translationX = inOffset * 58.dp.toPx()
-                                    val s = lerp(1f, 0.88f, inOffset)
-                                    scaleX = s; scaleY = s
-                                    alpha = p
-                                }
-                                TrackTransitionId.CUBE -> {
-                                    transformOrigin = TransformOrigin(0f, 0.5f)
-                                    rotationY = inOffset * 78f
-                                    translationX = inOffset * 40.dp.toPx()
-                                    alpha = lerp(0.2f, 1f, p)
-                                }
-                                TrackTransitionId.FLIP -> {
-                                    rotationY = -inOffset * 110f
-                                    alpha = if (inOffset > 0.5f) 0f else 1f
-                                }
-                                TrackTransitionId.SHAPE_MORPH -> {
-                                    val s = lerp(1f, 0.72f, inOffset)
-                                    scaleX = s; scaleY = s
-                                    rotationZ = inOffset * 12f
-                                    alpha = p
-                                }
-                                TrackTransitionId.ZOOM_THROUGH -> {
-                                    val s = lerp(0.68f, 1f, p)
-                                    scaleX = s; scaleY = s
-                                    alpha = p
-                                }
-                                TrackTransitionId.CARD_TOSS -> {
-                                    rotationZ = inOffset * 18f
-                                    translationY = inOffset * 32.dp.toPx()
-                                    alpha = p
-                                }
-                                TrackTransitionId.VINYL_SWAP -> {
-                                    rotationZ = inOffset * 65f
-                                    translationY = -inOffset * 18.dp.toPx()
-                                    alpha = p
-                                }
-                                TrackTransitionId.DISSOLVE -> {
-                                    val s = lerp(1.06f, 1f, p)
-                                    scaleX = s; scaleY = s
-                                    alpha = p
-                                }
-                            }
+                            applyTrackTransition(
+                                style = resolved,
+                                offset = p - 1f,
+                                isIncoming = true,
+                                stageWidth = 58.dp.toPx()
+                            )
                         }
                         .clip(RoundedCornerShape(14.dp))
                         .background(Brush.linearGradient(listOf(cs.primary, cs.primaryContainer))),

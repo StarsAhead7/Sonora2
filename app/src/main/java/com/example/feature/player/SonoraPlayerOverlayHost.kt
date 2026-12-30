@@ -218,6 +218,11 @@ fun SonoraPlayerOverlayHost(
         viewModel.observeNotesForTrack(settledFingerprint)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
+    val savedAbLoops by remember(settledFingerprint) {
+        if (settledFingerprint.isBlank()) flowOf(emptyList())
+        else viewModel.observeAbLoops(settledFingerprint)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
     val assignedTagIds = remember(trackTags, settledFingerprint, detailsReady) {
         if (!detailsReady || settledFingerprint.isBlank()) emptySet()
         else trackTags.filter { it.fingerprint == settledFingerprint }.mapTo(HashSet()) { it.tagId }
@@ -248,6 +253,13 @@ fun SonoraPlayerOverlayHost(
     val safeNotes = if (detailsReady) trackNotes else emptyList()
     val safeGenre = if (detailsReady) currentTrackEntity?.genre.orEmpty() else ""
     val safeComposer = if (detailsReady) currentTrackEntity?.composer.orEmpty() else ""
+    val safeAlbumArtist = if (detailsReady) currentTrackEntity?.albumArtist.orEmpty() else ""
+    val safeTrackNumber = if (detailsReady) currentTrackEntity?.trackNumber else null
+    val safeDiscNumber = if (detailsReady) currentTrackEntity?.discNumber else null
+    val safePersonalState = remember(personalStates, settledFingerprint, detailsReady) {
+        if (!detailsReady || settledFingerprint.isBlank()) null
+        else personalStates.firstOrNull { it.fingerprint == settledFingerprint }
+    }
     val safePalette = if (detailsReady) artworkPalette else null
 
     SonoraPlayerOverlay(
@@ -373,6 +385,91 @@ fun SonoraPlayerOverlayHost(
         onFullScreenVisibilityChanged = { visible ->
             isFullScreenVisible = visible
             com.example.core.designsystem.SonoraPlayerVisibility.isFullScreen = visible
+        },
+        onRestartTrack = {
+            viewModel.seekTo(0L)
+            scope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar("Restarted", duration = SnackbarDuration.Short)
+            }
+        },
+        trackAlbumArtist = safeAlbumArtist,
+        trackNumber = safeTrackNumber,
+        trackDiscNumber = safeDiscNumber,
+        trackPersonalState = safePersonalState,
+        onRemoveDuplicatesQueue = {
+            val n = viewModel.removeDuplicateQueueItems()
+            scope.launch {
+                snackbarHostState.showSnackbar(if (n > 0) "Removed $n duplicates" else "No duplicates in queue")
+            }
+        },
+        onClearPlayedQueue = {
+            val n = viewModel.clearPlayedQueueItems()
+            scope.launch {
+                snackbarHostState.showSnackbar(if (n > 0) "Cleared $n played songs" else "Nothing played yet")
+            }
+        },
+        onClearUpcomingQueue = {
+            val n = viewModel.clearUpcomingQueueItems()
+            scope.launch {
+                snackbarHostState.showSnackbar(if (n > 0) "Cleared $n upcoming songs" else "No upcoming songs")
+            }
+        },
+        onReshuffleUpcomingQueue = {
+            viewModel.reshuffleUpcomingQueueItems()
+            scope.launch { snackbarHostState.showSnackbar("Upcoming songs reshuffled") }
+        },
+        onLoadSimilarSuggestions = {
+            withContext(Dispatchers.Default) {
+                val queueFps = playback.queue.mapTo(HashSet()) { it.fingerprint }
+                val seedTracks = playback.queue.mapNotNull { qi ->
+                    allTracks.firstOrNull { it.fingerprint == qi.fingerprint }
+                }.ifEmpty { listOfNotNull(currentTrackEntity) }
+                val stateMap = personalStates.associateBy { it.fingerprint }
+                val tagsByFp = trackTags.groupBy({ it.fingerprint }, { it.tagId }).mapValues { it.value.toSet() }
+                val moodsByFp = trackMoods.groupBy({ it.fingerprint }, { it.moodId }).mapValues { it.value.toSet() }
+                com.example.core.audio.playback.QueueSimilarityScorer.scoreSimilarTracks(
+                    candidates = allTracks,
+                    seedTracks = seedTracks,
+                    inQueueFingerprints = queueFps,
+                    personalStates = stateMap,
+                    tagsByFp = tagsByFp,
+                    moodsByFp = moodsByFp
+                )
+            }
+        },
+        onAddSimilarTracks = { tracks, playNext ->
+            if (playNext) viewModel.playNextBatch(tracks) else viewModel.addToQueueBatch(tracks)
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    if (playNext) "Playing ${tracks.size} similar songs next"
+                    else "Added ${tracks.size} similar songs to queue"
+                )
+            }
+        },
+        savedAbLoops = if (detailsReady) savedAbLoops else emptyList(),
+        onSaveAbLoop = { label, startMs, endMs, speed ->
+            if (currentFingerprint.isNotBlank()) {
+                viewModel.saveAbLoop(currentFingerprint, label, startMs, endMs, speed)
+            }
+        },
+        onApplyAbLoop = { loop ->
+            viewModel.setLoopRange(loop.startMs, loop.endMs)
+            viewModel.setPlaybackParams(loop.speed, 0f, false)
+            viewModel.seekTo(loop.startMs)
+            scope.launch { snackbarHostState.showSnackbar("Applied loop: ${loop.label}") }
+        },
+        onDeleteAbLoop = viewModel::deleteAbLoop,
+        onSetTrimPoints = { startMs, endMs ->
+            if (currentFingerprint.isNotBlank()) {
+                viewModel.setTrackTrimPoints(currentFingerprint, startMs, endMs)
+                scope.launch { snackbarHostState.showSnackbar("Trim points updated") }
+            }
+        },
+        onAddNoteWithPhoto = { body, ts, photoUri ->
+            if (currentFingerprint.isNotBlank()) {
+                viewModel.addTrackNoteWithPhoto(currentFingerprint, body, ts, photoUri)
+            }
         }
     )
 }

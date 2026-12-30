@@ -94,19 +94,36 @@ import com.example.core.designsystem.SonoraMonoFont
 import com.example.core.designsystem.SonoraTheme
 import com.example.core.library.data.db.PlaylistSummary
 import com.example.core.library.data.db.TrackEntity
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.library.data.db.ListPlaybackMemoryEntity
+import com.example.core.library.sorting.FabSide
+import com.example.core.library.sorting.ListFabAction
 import com.example.core.library.sorting.ListSortOption
+import com.example.core.library.sorting.LocalListFabConfig
+import com.example.core.library.sorting.LocalPersonalStatesByFp
 import com.example.core.library.sorting.SonoraSorter
 import com.example.core.library.sorting.SortField
+import com.example.core.library.sorting.SortListKeys
 import com.example.core.library.tags.ArtistIndex
 import com.example.core.library.tags.MultiValueConfig
 import com.example.core.library.tags.MultiValueSplitter
 import com.example.core.ui.AddToPlaylistSheet
 import com.example.core.ui.ArtworkDiskCache
+import com.example.core.ui.InlineListSearchBar
+import com.example.core.ui.ListResumeChip
 import com.example.core.ui.LocalArtworkCacheMap
 import com.example.core.ui.SonoraArtwork
+import com.example.core.ui.SonoraBatchRateDialog
+import com.example.core.ui.SonoraListFab
 import com.example.core.ui.SonoraSelectionActionBar
+import com.example.core.ui.SonoraSelectionInfoDialog
+import com.example.core.ui.SonoraSortPill
 import com.example.core.ui.formatDuration
+import com.example.core.ui.pickWeightedSurpriseIndex
+import com.example.core.ui.rememberFabVisibleOnScroll
 import com.example.core.ui.shareTracks
+import kotlinx.coroutines.launch
 
 enum class EntityKind(val label: String) {
     ARTIST("Artist"),
@@ -162,20 +179,64 @@ fun EntityDetailScreen(
     onToggleFavoriteBatch: ((List<TrackEntity>, Boolean) -> Unit)? = null,
     onAddTracksToPlaylist: ((Long, List<TrackEntity>) -> Unit)? = null,
     onCreatePlaylistAndAdd: ((String, List<TrackEntity>) -> Unit)? = null,
-    onOpenTagEditor: ((List<TrackEntity>) -> Unit)? = null
+    onOpenTagEditor: ((List<TrackEntity>) -> Unit)? = null,
+    sortOption: ListSortOption? = null,
+    onSetSort: ((String, ListSortOption) -> Unit)? = null,
+    listMemory: ListPlaybackMemoryEntity? = null,
+    onPlayTracksWithContext: ((List<TrackEntity>, Int, String?, Long) -> Unit)? = null,
+    onRateTracksBatch: ((List<TrackEntity>, Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val tokens = SonoraTheme.tokens
     val cs = MaterialTheme.colorScheme
     val cacheMap = LocalArtworkCacheMap.current
+    val fabConfig = LocalListFabConfig.current
+    val personalStatesByFp = LocalPersonalStatesByFp.current
     val pageBg = tokens.flatBackgroundColor
+
+    val entityListKey = remember(target) {
+        when (target.kind) {
+            EntityKind.ALBUM -> SortListKeys.album(target.name)
+            EntityKind.ARTIST -> SortListKeys.artist(target.name)
+            EntityKind.GENRE -> SortListKeys.genre(target.name)
+            EntityKind.FOLDER -> SortListKeys.folder(target.name)
+            else -> "${target.kind.name.lowercase()}:${target.name.trim()}"
+        }
+    }
+    var localSort by remember(entityListKey) {
+        mutableStateOf(
+            if (target.kind == EntityKind.ALBUM) ListSortOption(SortField.TRACK_NUMBER, true)
+            else ListSortOption(SortField.DATE_ADDED, false)
+        )
+    }
+    val effectiveSort = sortOption ?: localSort
+    val applySort: (ListSortOption) -> Unit = { next ->
+        localSort = next
+        onSetSort?.invoke(entityListKey, next)
+    }
+    val playWithCtx: (List<TrackEntity>, Int, Long) -> Unit = { list, idx, startMs ->
+        if (onPlayTracksWithContext != null) onPlayTracksWithContext(list, idx, entityListKey, startMs)
+        else onPlayTracks(list, idx)
+    }
 
     var selectedIds by remember(target) { mutableStateOf<Set<Long>>(emptySet()) }
     var showAddToPlaylist by remember { mutableStateOf(false) }
+    var inlineSearchOpen by remember(target) { mutableStateOf(false) }
+    var inlineSearchQuery by remember(target) { mutableStateOf("") }
+    var showBatchRateDialog by remember { mutableStateOf(false) }
+    var showSelectionInfoDialog by remember { mutableStateOf(false) }
 
     BackHandler {
-        if (selectedIds.isNotEmpty()) selectedIds = emptySet() else onBack()
+        when {
+            selectedIds.isNotEmpty() -> selectedIds = emptySet()
+            inlineSearchOpen -> {
+                inlineSearchOpen = false
+                inlineSearchQuery = ""
+            }
+            else -> onBack()
+        }
     }
 
     val listState = rememberLazyListState()
@@ -265,15 +326,14 @@ fun EntityDetailScreen(
         }
     }
 
-    val sortedTracks = remember(target.kind, matchedTracks) {
-        if (target.kind == EntityKind.ALBUM) {
-            matchedTracks.sortedWith(
-                compareBy<TrackEntity> { it.discNumber ?: 1 }
-                    .thenBy { it.trackNumber ?: 9999 }
-                    .thenBy { it.title.lowercase() }
-            )
-        } else {
-            SonoraSorter.sortTracks(matchedTracks, ListSortOption(SortField.DATE_ADDED, false))
+    val sortedTracks = remember(matchedTracks, effectiveSort, inlineSearchQuery) {
+        val sorted = SonoraSorter.sortTracks(matchedTracks, effectiveSort, personalStatesByFp)
+        val q = inlineSearchQuery.trim().lowercase()
+        if (q.isEmpty()) sorted
+        else sorted.filter {
+            it.title.lowercase().contains(q) ||
+                it.artist.lowercase().contains(q) ||
+                it.album.lowercase().contains(q)
         }
     }
 
@@ -540,7 +600,7 @@ fun EntityDetailScreen(
                 ) {
                     Button(
                         enabled = sortedTracks.isNotEmpty(),
-                        onClick = { onPlayTracks(sortedTracks, 0) },
+                        onClick = { playWithCtx(sortedTracks, 0, 0L) },
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 20.dp),
                         modifier = Modifier
@@ -558,7 +618,7 @@ fun EntityDetailScreen(
                     }
                     FilledTonalButton(
                         enabled = sortedTracks.isNotEmpty(),
-                        onClick = { onPlayTracks(sortedTracks.shuffled(), 0) },
+                        onClick = { playWithCtx(sortedTracks.shuffled(), 0, 0L) },
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 18.dp),
                         modifier = Modifier
@@ -785,23 +845,57 @@ fun EntityDetailScreen(
                             .fillMaxWidth()
                             .testTag("entity_songs_container")
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Songs",
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black),
-                                color = cs.onSurface
-                            )
-                            Text(
-                                text = if (isSelectionMode) "${selectedTracks.size} selected" else "${sortedTracks.size}",
-                                style = MaterialTheme.typography.labelLarge.copy(fontFamily = SonoraMonoFont),
-                                color = cs.onSurfaceVariant
-                            )
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 24.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "Songs",
+                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black),
+                                        color = cs.onSurface
+                                    )
+                                    Text(
+                                        text = if (isSelectionMode) "${selectedTracks.size} selected" else "${sortedTracks.size} songs",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = SonoraMonoFont),
+                                        color = cs.onSurfaceVariant
+                                    )
+                                }
+                                SonoraSortPill(
+                                    listKey = entityListKey,
+                                    currentOption = effectiveSort,
+                                    onSelectOption = applySort
+                                )
+                            }
+                            listMemory?.let { mem ->
+                                val memTrack = matchedTracks.firstOrNull { it.fingerprint == mem.songFingerprint }
+                                if (memTrack != null) {
+                                    ListResumeChip(
+                                        memory = mem,
+                                        trackTitle = memTrack.title,
+                                        onResume = {
+                                            val idx = sortedTracks.indexOfFirst { it.fingerprint == mem.songFingerprint }
+                                            if (idx >= 0) playWithCtx(sortedTracks, idx, mem.positionMs)
+                                        },
+                                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            if (inlineSearchOpen) {
+                                InlineListSearchBar(
+                                    query = inlineSearchQuery,
+                                    onQueryChange = { inlineSearchQuery = it },
+                                    onClose = {
+                                        inlineSearchOpen = false
+                                        inlineSearchQuery = ""
+                                    },
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -850,7 +944,7 @@ fun EntityDetailScreen(
                                     if (isSelectionMode) {
                                         selectedIds = if (isSelected) selectedIds - track.id else selectedIds + track.id
                                     } else {
-                                        onPlayTracks(sortedTracks, idx)
+                                        playWithCtx(sortedTracks, idx, 0L)
                                     }
                                 },
                                 onLongClick = {
@@ -932,6 +1026,59 @@ fun EntityDetailScreen(
             }
         }
 
+        val fabVisibleByScroll = rememberFabVisibleOnScroll(listState, fabConfig)
+        if (!isSelectionMode && sortedTracks.isNotEmpty()) {
+            SonoraListFab(
+                visibleByScroll = fabVisibleByScroll,
+                config = fabConfig,
+                availableActions = buildSet {
+                    add(ListFabAction.PLAY_ALL)
+                    add(ListFabAction.SHUFFLE_ALL)
+                    add(ListFabAction.SURPRISE_ME)
+                    add(ListFabAction.GO_TO_CURRENT)
+                    if (listMemory != null) add(ListFabAction.RESUME_LIST)
+                    add(ListFabAction.PLAY_FAVORITES)
+                    add(ListFabAction.SEARCH_IN_LIST)
+                    add(ListFabAction.SCROLL_TOP)
+                    add(ListFabAction.SCROLL_BOTTOM)
+                },
+                onAction = { action ->
+                    when (action) {
+                        ListFabAction.PLAY_ALL -> playWithCtx(sortedTracks, 0, 0L)
+                        ListFabAction.SHUFFLE_ALL -> playWithCtx(sortedTracks.shuffled(), 0, 0L)
+                        ListFabAction.SURPRISE_ME -> {
+                            val idx = pickWeightedSurpriseIndex(sortedTracks, personalStatesByFp)
+                            if (idx >= 0) playWithCtx(sortedTracks, idx, 0L)
+                        }
+                        ListFabAction.GO_TO_CURRENT -> {
+                            val idx = sortedTracks.indexOfFirst { it.id == currentTrackId }
+                            if (idx >= 0) scope.launch { listState.animateScrollToItem(idx + 3) }
+                        }
+                        ListFabAction.RESUME_LIST -> {
+                            val mem = listMemory
+                            if (mem != null) {
+                                val idx = sortedTracks.indexOfFirst { it.fingerprint == mem.songFingerprint }
+                                if (idx >= 0) playWithCtx(sortedTracks, idx, mem.positionMs)
+                            }
+                        }
+                        ListFabAction.PLAY_FAVORITES -> {
+                            val favs = sortedTracks.filter { it.fingerprint in favoriteFps }
+                            if (favs.isNotEmpty()) playWithCtx(favs, 0, 0L)
+                        }
+                        ListFabAction.SEARCH_IN_LIST -> inlineSearchOpen = !inlineSearchOpen
+                        ListFabAction.SCROLL_TOP -> scope.launch { listState.animateScrollToItem(0) }
+                        ListFabAction.SCROLL_BOTTOM -> scope.launch { listState.animateScrollToItem(sortedTracks.size + 3) }
+                        else -> Unit
+                    }
+                },
+                modifier = Modifier
+                    .align(if (fabConfig.side == FabSide.END) Alignment.BottomEnd else Alignment.BottomStart)
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = bottomPadding + 8.dp)
+                    .zIndex(30f)
+            )
+        }
+
         // Multi-select pill (hoisted to root overlay replacing bottom bar with spring enter / 200ms exit).
         SonoraSelectionActionBar(
             selectedCount = selectedTracks.size,
@@ -939,7 +1086,7 @@ fun EntityDetailScreen(
             onClear = { selectedIds = emptySet() },
             onSelectAll = { selectedIds = sortedTracks.mapTo(HashSet()) { it.id } },
             onPlayNow = {
-                if (selectedTracks.isNotEmpty()) onPlayTracks(selectedTracks, 0)
+                if (selectedTracks.isNotEmpty()) playWithCtx(selectedTracks, 0, 0L)
                 selectedIds = emptySet()
             },
             onPlayNext = onPlayNextBatch?.let { fn ->
@@ -974,7 +1121,35 @@ fun EntityDetailScreen(
             onShare = {
                 shareTracks(context, selectedTracks)
                 selectedIds = emptySet()
-            }
+            },
+            onInvertSelection = {
+                val allIds = sortedTracks.mapTo(HashSet()) { it.id }
+                selectedIds = allIds - selectedIds
+            },
+            onRateSelected = if (onRateTracksBatch != null && selectedTracks.isNotEmpty()) {
+                { showBatchRateDialog = true }
+            } else null,
+            onShowInfo = if (selectedTracks.isNotEmpty()) {
+                { showSelectionInfoDialog = true }
+            } else null
+        )
+    }
+
+    if (showBatchRateDialog && onRateTracksBatch != null) {
+        SonoraBatchRateDialog(
+            songCount = selectedTracks.size,
+            onApplyHalfStars = { hs ->
+                onRateTracksBatch(selectedTracks, hs)
+                selectedIds = emptySet()
+            },
+            onDismiss = { showBatchRateDialog = false }
+        )
+    }
+
+    if (showSelectionInfoDialog) {
+        SonoraSelectionInfoDialog(
+            tracks = selectedTracks,
+            onDismiss = { showSelectionInfoDialog = false }
         )
     }
 

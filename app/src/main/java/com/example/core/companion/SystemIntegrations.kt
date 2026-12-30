@@ -30,6 +30,7 @@ object SonoraControlActions {
     const val ACTION_TOGGLE = "com.aistudio.sonora.control.TOGGLE"
     const val ACTION_NEXT = "com.aistudio.sonora.control.NEXT"
     const val ACTION_PREV = "com.aistudio.sonora.control.PREV"
+    const val ACTION_TOGGLE_FAVORITE = "com.aistudio.sonora.control.TOGGLE_FAVORITE"
     const val ACTION_ALARM_FIRE = "com.aistudio.sonora.control.ALARM_FIRE"
 
     const val EXTRA_ALARM_ID = "alarm_id"
@@ -58,6 +59,9 @@ object SonoraPlaybackSnapshot {
     @Volatile var title: String = ""
     @Volatile var artist: String = ""
     @Volatile var isPlaying: Boolean = false
+    @Volatile var isFavorite: Boolean = false
+    @Volatile var coverPath: String? = null
+    @Volatile var accentColorArgb: Int? = null
 }
 
 /**
@@ -99,6 +103,25 @@ class SonoraWidgetProvider : AppWidgetProvider() {
                 R.id.widget_play_pause,
                 if (SonoraPlaybackSnapshot.isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
             )
+            views.setImageViewResource(
+                R.id.widget_favorite,
+                if (SonoraPlaybackSnapshot.isFavorite) R.drawable.ic_fav_filled else R.drawable.ic_fav_border
+            )
+            val coverBmp = ShareCardRenderer.decodeSampledBitmap(SonoraPlaybackSnapshot.coverPath, maxDim = 256)
+            if (coverBmp != null) {
+                views.setImageViewBitmap(R.id.widget_art, coverBmp)
+            } else {
+                views.setImageViewResource(R.id.widget_art, R.mipmap.ic_launcher_round)
+            }
+            SonoraPlaybackSnapshot.accentColorArgb?.let { argb ->
+                val bgTint = android.graphics.Color.argb(
+                    235,
+                    (android.graphics.Color.red(argb) * 0.28f).toInt().coerceIn(14, 96),
+                    (android.graphics.Color.green(argb) * 0.28f).toInt().coerceIn(14, 96),
+                    (android.graphics.Color.blue(argb) * 0.28f).toInt().coerceIn(14, 96)
+                )
+                views.setInt(R.id.widget_root, "setBackgroundColor", bgTint)
+            }
 
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -116,6 +139,7 @@ class SonoraWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_prev, controlPi(context, 11, SonoraControlActions.ACTION_PREV))
             views.setOnClickPendingIntent(R.id.widget_play_pause, controlPi(context, 12, SonoraControlActions.ACTION_TOGGLE))
             views.setOnClickPendingIntent(R.id.widget_next, controlPi(context, 13, SonoraControlActions.ACTION_NEXT))
+            views.setOnClickPendingIntent(R.id.widget_favorite, controlPi(context, 14, SonoraControlActions.ACTION_TOGGLE_FAVORITE))
             return views
         }
 
@@ -175,7 +199,8 @@ class AutomationReceiver : BroadcastReceiver() {
                 SonoraControlActions.ACTION_PAUSE,
                 SonoraControlActions.ACTION_TOGGLE,
                 SonoraControlActions.ACTION_NEXT,
-                SonoraControlActions.ACTION_PREV
+                SonoraControlActions.ACTION_PREV,
+                SonoraControlActions.ACTION_TOGGLE_FAVORITE
             )
         ) {
             SonoraControlActions.sendToPlaybackService(context, action)

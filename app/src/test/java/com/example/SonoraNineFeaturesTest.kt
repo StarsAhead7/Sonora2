@@ -103,8 +103,8 @@ class SonoraNineFeaturesTest {
     )
 
     @Test
-    fun songMetadataDisplay_hasAllTenOptions_andRoundTripsJsonWithOrder() {
-        assertEquals(10, SongMetadataField.entries.size)
+    fun songMetadataDisplay_hasAllOptions_andRoundTripsJsonWithOrder() {
+        assertEquals(22, SongMetadataField.entries.size)
 
         val custom = SongMetadataDisplayConfig(
             nextToTitle = listOf(SongMetadataField.YEAR, SongMetadataField.FORMAT_QUALITY, SongMetadataField.RATING),
@@ -141,14 +141,14 @@ class SonoraNineFeaturesTest {
         assertEquals(listOf("2018", "★ 4.5", "#3"), badges)
 
         val line = config.formatUnderTitleLine(track, state)
-        assertEquals("14 plays • FLAC · 24-bit · 96kHz • Rock • 3:53 • Rock", line)
+        assertEquals("14 plays • FLAC · 24-bit · 96 kHz • Rock • 3:53 • Rock", line)
 
         val qi = sampleQueueItem(1L, "All The Way Up")
         val qBadges = config.formatQueueNextToTitleBadges(qi, state, genre = "Rock")
         assertEquals(listOf("2018", "★ 4.5"), qBadges)
 
         val qLine = config.formatQueueUnderTitleLine(qi, state, genre = "Rock")
-        assertEquals("14 plays • FLAC · 96kHz • Rock • 3:30 • Rock", qLine)
+        assertEquals("14 plays • FLAC · 96 kHz • Rock • 3:30 • Rock", qLine)
     }
 
     @Test

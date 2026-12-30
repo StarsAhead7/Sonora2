@@ -144,6 +144,7 @@ enum class AppSubScreen {
     TAG_EDITOR,
     SMART_BUILDER,
     LYRICS,
+    STATS_BACKUP,
     ABOUT
 }
 
@@ -333,6 +334,11 @@ fun SonoraAppShell(
     val artCacheMap by viewModel.artCacheMap.collectAsStateWithLifecycle()
     val artCacheProgress by viewModel.artCacheProgress.collectAsStateWithLifecycle()
     val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
+    val allMoods by viewModel.moods.collectAsStateWithLifecycle()
+    val trackMoods by viewModel.hub.trackMoods.collectAsStateWithLifecycle()
+    val allNotes by viewModel.hub.allNotes.collectAsStateWithLifecycle()
+    val statsReport by viewModel.hub.statsReport.collectAsStateWithLifecycle()
+    val playEvents by viewModel.hub.playEvents.collectAsStateWithLifecycle()
     var playerProgressProvider by remember { mutableStateOf<() -> Float>({ 0f }) }
     var playerTravelPx by remember { mutableStateOf(1f) }
 
@@ -554,13 +560,17 @@ fun SonoraAppShell(
         }
     }
 
+    // Part 2: Back exits multi-select before popping navigation.
+    BackHandler(enabled = subScreen == AppSubScreen.NONE && selectionHostState.visible) {
+        selectionHostState.data?.onClear?.invoke()
+    }
     // Proper hierarchical back stack: subScreen -> playlist -> entity -> search -> non-home tab -> exit app on Home.
     BackHandler(enabled = subScreen != AppSubScreen.NONE) {
         if (subScreen == AppSubScreen.TAG_EDITOR) tagEditorSeedTracks = emptyList()
         popSubScreen()
     }
     BackHandler(
-        enabled = subScreen == AppSubScreen.NONE && (
+        enabled = subScreen == AppSubScreen.NONE && !selectionHostState.visible && (
             playlistStack.isNotEmpty() || entityStack.isNotEmpty() || isSearchOpen || activeTab != homeTab
             )
     ) {
@@ -619,7 +629,11 @@ fun SonoraAppShell(
             onReplayTour = {
                 showTourReplay = true
                 popSubScreen()
-            }
+            },
+            onUpdateNowPlayingInfoConfig = viewModel::updateNowPlayingInfoConfig,
+            onUpdateListFabConfig = viewModel::updateListFabConfig,
+            onOpenStatsBackup = { pushSubScreen(AppSubScreen.STATS_BACKUP) },
+            onOpenDuplicates = { pushSubScreen(AppSubScreen.TAG_EDITOR) }
         )
 
         AppSubScreen.SCANNER -> ScannerScreen(
@@ -701,6 +715,21 @@ fun SonoraAppShell(
             onBack = { popSubScreen() }
         )
 
+        AppSubScreen.STATS_BACKUP -> com.example.feature.companion.StatsAndBackupScreen(
+            stats = statsReport,
+            playEvents = playEvents,
+            privateSession = settings.companion.privateSession,
+            themeConfig = settings.themeConfig,
+            onTogglePrivateSession = { enabled ->
+                viewModel.updateCompanion { it.copy(privateSession = enabled) }
+            },
+            onClearStats = viewModel.hub::clearPlayStats,
+            onBuildBackupJson = { cfg -> viewModel.hub.buildBackupJson(cfg) },
+            onPreviewBackup = viewModel.hub::previewBackup,
+            onRestoreBackup = viewModel.hub::restoreBackup,
+            onBack = { popSubScreen() }
+        )
+
         AppSubScreen.ABOUT -> AboutScreen(onBack = { popSubScreen() })
 
         AppSubScreen.NONE -> {
@@ -712,7 +741,9 @@ fun SonoraAppShell(
                 LocalSonoraSelectionOverlaySlot provides selectionOverlaySlot,
                 com.example.core.ui.LocalArtworkCacheMap provides artCacheMap,
                 com.example.core.library.sorting.LocalSongMetadataDisplayConfig provides settings.songMetadataDisplay,
-                com.example.core.library.sorting.LocalPersonalStatesByFp provides personalStatesByFp
+                com.example.core.library.sorting.LocalPersonalStatesByFp provides personalStatesByFp,
+                com.example.core.library.sorting.LocalNowPlayingInfoConfig provides settings.nowPlayingInfoConfig,
+                com.example.core.library.sorting.LocalListFabConfig provides settings.listFabConfig
             ) {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val useRail = maxWidth >= 600.dp
@@ -733,6 +764,11 @@ fun SonoraAppShell(
                             entityTarget != null -> entityTarget
                             isSearchOpen -> "search"
                             else -> activeTab
+                        }
+                        LaunchedEffect(routeKey) {
+                            if (selectionHostState.visible) {
+                                selectionHostState.forceClear()
+                            }
                         }
                         AnimatedContent(
                             targetState = routeKey,
@@ -840,6 +876,31 @@ fun SonoraAppShell(
                                         onOpenTagEditor = { seed ->
                                             tagEditorSeedTracks = seed
                                             pushSubScreen(AppSubScreen.TAG_EDITOR)
+                                        },
+                                        sortOption = settings.sortOptionFor(
+                                            when (key.kind) {
+                                                EntityKind.ALBUM -> SortListKeys.album(key.name)
+                                                EntityKind.ARTIST -> SortListKeys.artist(key.name)
+                                                EntityKind.GENRE -> SortListKeys.genre(key.name)
+                                                EntityKind.FOLDER -> SortListKeys.folder(key.name)
+                                                else -> "${key.kind.name.lowercase()}:${key.name.trim()}"
+                                            }
+                                        ),
+                                        onSetSort = viewModel::setSortForList,
+                                        listMemory = viewModel.allListMemories.collectAsStateWithLifecycle().value[
+                                            when (key.kind) {
+                                                EntityKind.ALBUM -> SortListKeys.album(key.name)
+                                                EntityKind.ARTIST -> SortListKeys.artist(key.name)
+                                                EntityKind.GENRE -> SortListKeys.genre(key.name)
+                                                EntityKind.FOLDER -> SortListKeys.folder(key.name)
+                                                else -> "${key.kind.name.lowercase()}:${key.name.trim()}"
+                                            }
+                                        ],
+                                        onPlayTracksWithContext = { list, idx, ctx, startMs ->
+                                            viewModel.playFromList(list, idx, contextKey = ctx, startPositionMs = startMs)
+                                        },
+                                        onRateTracksBatch = { list, halfStars ->
+                                            viewModel.setRatingHalfStarsBatch(list.map { it.fingerprint }, halfStars)
                                         }
                                     )
                                 }
@@ -892,7 +953,13 @@ fun SonoraAppShell(
                                         onSaveScroll = { idx, off -> viewModel.saveScrollPosition("home", idx, off) },
                                         playlists = playlists,
                                         onAddTracksToPlaylist = { plId, list -> viewModel.hub.addTracksToPlaylist(plId, list) },
-                                        onCreatePlaylistAndAdd = { name, list -> viewModel.hub.createPlaylistAndAddTracks(name, list) }
+                                        onCreatePlaylistAndAdd = { name, list -> viewModel.hub.createPlaylistAndAddTracks(name, list) },
+                                        moods = allMoods,
+                                        trackMoods = trackMoods,
+                                        allNotes = allNotes,
+                                        personalStates = personalStatesByFp,
+                                        onOpenStats = { pushSubScreen(AppSubScreen.STATS_BACKUP) },
+                                        onOpenDuplicates = { pushSubScreen(AppSubScreen.TAG_EDITOR) }
                                     )
                                 }
                                 else -> {
@@ -1189,8 +1256,8 @@ fun SonoraAppShell(
         val sleepTimer by viewModel.sleepTimerState.collectAsStateWithLifecycle()
         SleepTimerSheet(
             sleepTimer = sleepTimer,
-            onStartTimer = { mins, finish ->
-                viewModel.startSleepTimer(mins, finish)
+            onStartTimer = { mins, finish, finishAlbum, fadeEnabled, shake ->
+                viewModel.startSleepTimer(mins, finish, finishAlbum, fadeEnabled, shake)
                 showSleepTimerSheet = false
             },
             onExtendTimer = viewModel::extendSleepTimer,

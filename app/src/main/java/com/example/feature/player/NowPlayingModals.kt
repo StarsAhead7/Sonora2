@@ -70,9 +70,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Slider
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
 import com.example.core.audio.playback.PlaybackUiState
 import com.example.core.audio.playback.QueueItem
 import com.example.core.audio.playback.SonoraRepeatMode
+import com.example.core.companion.HomeDiscoveryHelpers
+import com.example.core.companion.ShareCardRenderer
 import com.example.core.designsystem.GlassSurface
 import com.example.core.designsystem.SonoraMonoFont
 import com.example.core.designsystem.segmentedCardShape
@@ -80,11 +94,13 @@ import com.example.core.library.data.db.BookmarkEntity
 import com.example.core.library.data.db.MoodEntity
 import com.example.core.library.data.db.NoteEntity
 import com.example.core.library.data.db.PlayEventEntity
+import com.example.core.library.data.db.SavedAbLoopEntity
 import com.example.core.library.data.db.TagEntity
 import com.example.core.library.data.db.TrackPlayStatsSummary
 import com.example.core.library.tags.TagLibHelper
 import com.example.core.library.tags.TagLibSongDetails
 import com.example.core.ui.formatDuration
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -441,12 +457,37 @@ fun OrganizeTrackSheet(
     onClearLoop: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenBackup: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    savedAbLoops: List<SavedAbLoopEntity> = emptyList(),
+    onSaveAbLoop: (label: String, startMs: Long, endMs: Long, speed: Float) -> Unit = { _, _, _, _ -> },
+    onApplyAbLoop: (SavedAbLoopEntity) -> Unit = {},
+    onDeleteAbLoop: (Long) -> Unit = {},
+    trimStartMs: Long = 0L,
+    trimEndMs: Long = 0L,
+    onSetTrimPoints: (startMs: Long, endMs: Long) -> Unit = { _, _ -> },
+    lastPositionMs: Long = 0L,
+    lyricSnippet: String? = null,
+    onAddNoteWithPhoto: (body: String, timestampMs: Long?, photoUri: String?) -> Unit = { b, ts, _ -> onAddNote(b, ts) }
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var bookmarkLabel by remember { mutableStateOf("") }
     var noteInput by remember { mutableStateOf("") }
     var tagInput by remember { mutableStateOf("") }
+    var pendingNotePhotoPath by remember { mutableStateOf<String?>(null) }
+    var loopLabel by remember { mutableStateOf("") }
+    var loopSpeed by remember { mutableStateOf(1.0f) }
+    var showQuoteDialog by remember { mutableStateOf(false) }
+    var quoteText by remember { mutableStateOf(lyricSnippet?.takeIf { it.isNotBlank() } ?: notes.firstOrNull()?.body.orEmpty()) }
+    val accentArgb = MaterialTheme.colorScheme.primary.toArgb()
+
+    val pickPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            pendingNotePhotoPath = ShareCardRenderer.savePickedPhotoToInternal(context, uri)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -514,6 +555,64 @@ fun OrganizeTrackSheet(
                         FilledTonalButton(onClick = onSetLoopB, modifier = Modifier.weight(1f)) { Text("Set B") }
                         TextButton(onClick = onClearLoop) { Text("Clear") }
                     }
+                    if (playback.loopStartMs != null && playback.loopEndMs != null && playback.loopEndMs > playback.loopStartMs) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = loopLabel,
+                                    onValueChange = { loopLabel = it },
+                                    placeholder = { Text("Loop label (e.g. Solo)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FilledTonalButton(onClick = {
+                                    onSaveAbLoop(
+                                        loopLabel.trim().ifBlank { "Practice loop" },
+                                        playback.loopStartMs,
+                                        playback.loopEndMs,
+                                        loopSpeed
+                                    )
+                                    loopLabel = ""
+                                }) { Text("Save") }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "Speed ${String.format(Locale.US, "%.2fx", loopSpeed)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = SonoraMonoFont)
+                                )
+                                Slider(
+                                    value = loopSpeed,
+                                    onValueChange = { loopSpeed = (it * 20f).toInt() / 20f },
+                                    valueRange = 0.5f..1.5f,
+                                    modifier = Modifier.weight(1f).padding(start = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (savedAbLoops.isNotEmpty()) {
+                        savedAbLoops.forEach { lp ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onApplyAbLoop(lp) }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "${lp.label} · ${formatDuration(lp.startMs)}→${formatDuration(lp.endMs)} · ${String.format(Locale.US, "%.2fx", lp.speed)}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = SonoraMonoFont),
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                IconButton(onClick = { onDeleteAbLoop(lp.id) }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete loop", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         FilledTonalButton(
                             onClick = { onDismiss(); onOpenSleepTimer() },
@@ -524,11 +623,67 @@ fun OrganizeTrackSheet(
                             Text("Sleep timer")
                         }
                         FilledTonalButton(
-                            onClick = { onDismiss(); onOpenBackup() },
+                            onClick = { quoteText = lyricSnippet?.takeIf { it.isNotBlank() } ?: notes.firstOrNull()?.body.orEmpty(); showQuoteDialog = true },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("JSON Backup")
+                            Icon(Icons.Rounded.FormatQuote, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Quote card")
                         }
+                    }
+                    FilledTonalButton(
+                        onClick = { onDismiss(); onOpenBackup() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Copy JSON Backup")
+                    }
+                }
+            }
+
+            // Smart Resume for long tracks (>10 min)
+            if (HomeDiscoveryHelpers.shouldOfferLongTrackResume(playback.durationMs, lastPositionMs)) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                    onClick = { onSeekTo(lastPositionMs) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
+                        Column(Modifier.weight(1f)) {
+                            Text("Smart resume", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                            Text("Jump back to ${formatDuration(lastPositionMs)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f))
+                        }
+                    }
+                }
+            }
+
+            // Custom song start/end trim points
+            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.ContentCut, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text("Trim start / end", style = MaterialTheme.typography.titleSmall)
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "${if (trimStartMs > 0L) formatDuration(trimStartMs) else "0:00"} → ${if (trimEndMs > 0L) formatDuration(trimEndMs) else formatDuration(playback.durationMs)}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = SonoraMonoFont)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilledTonalButton(
+                            onClick = { onSetTrimPoints(playback.positionMs, trimEndMs) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Start here") }
+                        FilledTonalButton(
+                            onClick = { onSetTrimPoints(trimStartMs, playback.positionMs) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("End here") }
+                        TextButton(onClick = { onSetTrimPoints(0L, 0L) }) { Text("Reset") }
                     }
                 }
             }
@@ -622,11 +777,11 @@ fun OrganizeTrackSheet(
                 }
             }
 
-            // Timestamped Notes
+            // Timestamped Notes & Song Memories (optional photo via zero-permission PickVisualMedia)
             Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
                 Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Notes", style = MaterialTheme.typography.titleSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Memories & notes", style = MaterialTheme.typography.titleSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = noteInput,
                             onValueChange = { noteInput = it },
@@ -634,12 +789,39 @@ fun OrganizeTrackSheet(
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
+                        IconButton(
+                            onClick = {
+                                pickPhotoLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        ) {
+                            Icon(
+                                Icons.Rounded.AddPhotoAlternate,
+                                contentDescription = "Attach memory photo",
+                                tint = if (pendingNotePhotoPath != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         FilledTonalButton(onClick = {
-                            if (noteInput.isNotBlank()) {
-                                onAddNote(noteInput.trim(), playback.positionMs)
+                            if (noteInput.isNotBlank() || pendingNotePhotoPath != null) {
+                                onAddNoteWithPhoto(
+                                    noteInput.trim().ifBlank { "Memory photo" },
+                                    playback.positionMs,
+                                    pendingNotePhotoPath
+                                )
                                 noteInput = ""
+                                pendingNotePhotoPath = null
                             }
                         }) { Text("Save") }
+                    }
+                    pendingNotePhotoPath?.let { path ->
+                        Text("Photo attached — tap Save to keep", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        AsyncImage(
+                            model = File(path),
+                            contentDescription = "Pending memory photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(64.dp).clip(RoundedCornerShape(12.dp))
+                        )
                     }
                     notes.forEach { note ->
                         Row(
@@ -649,8 +831,17 @@ fun OrganizeTrackSheet(
                                     note.timestampMs?.let(onSeekTo)
                                 }
                                 .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            if (!note.photoUri.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = File(note.photoUri),
+                                    contentDescription = "Memory photo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp))
+                                )
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 note.timestampMs?.let {
                                     Text(formatDuration(it), style = MaterialTheme.typography.labelSmall.copy(fontFamily = SonoraMonoFont), color = MaterialTheme.colorScheme.primary)
@@ -661,6 +852,48 @@ fun OrganizeTrackSheet(
                                 Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete note", modifier = Modifier.size(18.dp))
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showQuoteDialog) {
+        Dialog(onDismissRequest = { showQuoteDialog = false }) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Share quote card", style = MaterialTheme.typography.titleLarge)
+                    OutlinedTextField(
+                        value = quoteText,
+                        onValueChange = { quoteText = it },
+                        label = { Text("Lyric or memory line") },
+                        minLines = 2,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { showQuoteDialog = false }) { Text("Cancel") }
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = {
+                            val bmp = ShareCardRenderer.renderQuoteCard(
+                                title = item.title,
+                                artist = item.artist,
+                                quote = quoteText.ifBlank { item.title },
+                                coverBitmap = null,
+                                accentColorInt = accentArgb
+                            )
+                            ShareCardRenderer.shareBitmapAsPng(
+                                context = context,
+                                bitmap = bmp,
+                                fileName = "sonora_quote_${item.trackId}.png",
+                                chooserTitle = "Share quote card"
+                            )
+                            showQuoteDialog = false
+                        }) { Text("Share PNG") }
                     }
                 }
             }

@@ -56,7 +56,8 @@ data class PlaybackUiState(
     val playbackError: String? = null,
     val usbBitPerfectStatus: UsbBitPerfectStatus? = null,
     val lastTransitionForward: Boolean = true,
-    val transitionSeq: Int = 0
+    val transitionSeq: Int = 0,
+    val activeListContextKey: String? = null
 ) {
     val currentItem: QueueItem?
         get() = queue.getOrNull(currentIndex)
@@ -85,12 +86,15 @@ class SonoraPlayerController(
     private var repeatNCount: Int = 3
     private var repeatRemaining: Int = 3
     private var lastObservedIndex: Int = -1
+    private var lastObservedInstanceId: Long = -1L
     private var lastObservedPosMs: Long = 0L
-    private var pendingPlayRequest: Pair<List<TrackEntity>, Int>? = null
+    private var pendingPlayRequest: Triple<List<TrackEntity>, Int, String?>? = null
     private var lastSyncedQueueCount: Int = -1
     private var lastFavoriteFp: String = ""
     private var lastAccentKey: String = ""
     private var preloadJob: Job? = null
+    private var activeListContextKey: String? = null
+    private val seekHold = SeekHoldTracker()
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -119,9 +123,9 @@ class SonoraPlayerController(
                     syncFromController(rebuildQueue = true)
                     startPositionLoop()
                     startSleepPollLoop()
-                    pendingPlayRequest?.let { (tracks, idx) ->
+                    pendingPlayRequest?.let { (tracks, idx, ctxKey) ->
                         pendingPlayRequest = null
-                        playFromList(tracks, idx)
+                        playFromList(tracks, idx, ctxKey)
                     }
                 }
             },
@@ -130,6 +134,7 @@ class SonoraPlayerController(
     }
 
     fun release() {
+        persistActiveListMemoryNow()
         positionPollJob?.cancel()
         sleepPollJob?.cancel()
         controller?.removeListener(playerListener)
@@ -162,11 +167,24 @@ class SonoraPlayerController(
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             val pwr = controller?.playWhenReady ?: isPlaying
+            if (!isPlaying) {
+                persistActiveListMemoryNow()
+            }
             _state.update { it.copy(isPlaying = isPlaying, playWhenReady = pwr, playbackError = if (isPlaying) null else it.playbackError) }
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             _state.update { it.copy(playWhenReady = playWhenReady) }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                seekHold.onSeekDiscontinuity()
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -206,16 +224,29 @@ class SonoraPlayerController(
             else -> SonoraRepeatMode.OFF
         }
         val activeItem = items.getOrNull(idx)
+        val activeInstanceId = activeItem?.instanceId ?: -1L
         val activeFp = activeItem?.fingerprint.orEmpty()
-        val prevIdx = lastObservedIndex
-        val trackChanged = prevIdx != -1 && prevIdx != idx
-        val moveForward = if (trackChanged) idx >= prevIdx else _state.value.lastTransitionForward
-        if (trackChanged && repeat == SonoraRepeatMode.STOP_AFTER_TRACK) {
-            mc.pause()
-            mc.seekTo(idx, 0L)
+        val transition = evaluateTrackTransition(
+            previousInstanceId = lastObservedInstanceId,
+            previousIndex = lastObservedIndex,
+            previousForward = _state.value.lastTransitionForward,
+            currentQueue = items,
+            currentIndex = idx
+        )
+        val trackChanged = transition.trackChanged
+        val moveForward = transition.moveForward
+        if (trackChanged) {
+            seekHold.clear()
+            lastObservedPosMs = 0L
+            persistActiveListMemoryNow(
+                overrideFingerprint = activeFp.takeIf { it.isNotBlank() },
+                overridePositionMs = 0L
+            )
         }
         lastObservedIndex = idx
-        val curPos = mc.currentPosition.coerceAtLeast(0L)
+        lastObservedInstanceId = activeInstanceId
+        val rawPos = mc.currentPosition.coerceAtLeast(0L)
+        val curPos = seekHold.resolveDisplayPosition(rawPos, android.os.SystemClock.elapsedRealtime())
         _positionMs.value = curPos
         _durationMs.value = dur
         _state.update {
@@ -236,7 +267,8 @@ class SonoraPlayerController(
                 loopEndMs = if (trackChanged) null else it.loopEndMs,
                 canUndoQueue = undoSnapshot != null,
                 lastTransitionForward = moveForward,
-                transitionSeq = if (trackChanged) it.transitionSeq + 1 else it.transitionSeq
+                transitionSeq = if (trackChanged) it.transitionSeq + 1 else it.transitionSeq,
+                activeListContextKey = activeListContextKey
             )
         }
         if (activeFp != lastFavoriteFp) {
@@ -354,23 +386,20 @@ class SonoraPlayerController(
                         mc.seekTo(startA)
                     }
 
-                    // Repeat-N decrement when Media3 loops back to start of track.
+                    // Repeat-N decrement when Media3 loops back to start of the same track.
                     if (st.repeatMode == SonoraRepeatMode.REPEAT_N && lastObservedPosMs > 3_000L && pos < 1_000L) {
                         repeatRemaining = (repeatRemaining - 1).coerceAtLeast(0)
                         if (repeatRemaining <= 0) {
                             customRepeatMode = SonoraRepeatMode.OFF
                             mc.repeatMode = Player.REPEAT_MODE_OFF
+                            sendPauseAtEndCommand(false, SonoraRepeatMode.OFF)
                             mc.pause()
                         }
                     }
 
-                    // Play song then stop near EOF.
-                    if (st.repeatMode == SonoraRepeatMode.STOP_AFTER_TRACK && dur > 2_000L && pos >= dur - 350L) {
-                        mc.pause()
-                    }
-
                     lastObservedPosMs = pos
-                    _positionMs.value = pos
+                    val displayPos = seekHold.resolveDisplayPosition(pos, android.os.SystemClock.elapsedRealtime())
+                    _positionMs.value = displayPos
                     if (_durationMs.value != dur) _durationMs.value = dur
                     if (_state.value.repeatRemaining != repeatRemaining || _state.value.durationMs != dur) {
                         _state.update { it.copy(durationMs = dur, repeatRemaining = repeatRemaining) }
@@ -406,18 +435,29 @@ class SonoraPlayerController(
                     remainingMs = bundle.getLong(SonoraSessionCommands.EXTRA_SLEEP_REMAINING_MS, 0L),
                     totalDurationMs = bundle.getLong(SonoraSessionCommands.EXTRA_SLEEP_TOTAL_MS, 0L),
                     finishCurrentTrack = bundle.getBoolean(SonoraSessionCommands.EXTRA_SLEEP_FINISH_TRACK, false),
+                    finishCurrentAlbum = bundle.getBoolean(SonoraSessionCommands.EXTRA_SLEEP_FINISH_ALBUM, false),
+                    fadeOutEnabled = bundle.getBoolean(SonoraSessionCommands.EXTRA_SLEEP_FADE_ENABLED, true),
+                    shakeToExtend = bundle.getBoolean(SonoraSessionCommands.EXTRA_SLEEP_SHAKE_EXTEND, false),
                     waitingForTrackEnd = bundle.getBoolean(SonoraSessionCommands.EXTRA_SLEEP_WAITING, false)
                 )
             )
         }
     }
 
-    fun playFromList(tracks: List<TrackEntity>, startIndex: Int) {
+    fun playFromList(
+        tracks: List<TrackEntity>,
+        startIndex: Int,
+        contextKey: String? = null,
+        startPositionMs: Long = 0L
+    ) {
         if (tracks.isEmpty()) return
         val mc = controller ?: run {
-            pendingPlayRequest = tracks to startIndex
+            pendingPlayRequest = Triple(tracks, startIndex, contextKey)
             connect()
             return
+        }
+        if (contextKey != null) {
+            activeListContextKey = contextKey
         }
         val safeStart = startIndex.coerceIn(0, tracks.lastIndex)
         val queueItems = tracks.map { QueueItem.fromTrack(it) }
@@ -428,13 +468,39 @@ class SonoraPlayerController(
             else -> queueItems
         }
         val finalStart = if (smartShuffleActive || randomShuffleActive) 0 else safeStart
+        seekHold.clear()
         mc.shuffleModeEnabled = false
-        _state.update { it.copy(playbackError = null) }
-        mc.setMediaItems(finalQueue.map(QueueItem::toMediaItem), finalStart, 0L)
+        _state.update { it.copy(playbackError = null, activeListContextKey = activeListContextKey) }
+        mc.setMediaItems(finalQueue.map(QueueItem::toMediaItem), finalStart, startPositionMs.coerceAtLeast(0L))
         mc.prepare()
         mc.play()
         undoSnapshot = null
         syncFromController(rebuildQueue = true)
+        persistActiveListMemoryNow(
+            overrideFingerprint = tracks[safeStart].fingerprint,
+            overridePositionMs = startPositionMs.coerceAtLeast(0L)
+        )
+    }
+
+    private fun persistActiveListMemoryNow(
+        overrideFingerprint: String? = null,
+        overridePositionMs: Long? = null
+    ) {
+        val ctxKey = activeListContextKey?.takeIf { it.isNotBlank() } ?: return
+        val fp = overrideFingerprint ?: _state.value.currentItem?.fingerprint.orEmpty()
+        if (fp.isBlank()) return
+        val posMs = (overridePositionMs ?: controller?.currentPosition ?: _positionMs.value).coerceAtLeast(0L)
+        val now = System.currentTimeMillis()
+        scope.launch(Dispatchers.IO) {
+            database.v7FeaturesDao().upsertListMemory(
+                com.example.core.library.data.db.ListPlaybackMemoryEntity(
+                    contextKey = ctxKey,
+                    songFingerprint = fp,
+                    positionMs = posMs,
+                    updatedAtMs = now
+                )
+            )
+        }
     }
 
     fun playNext(track: TrackEntity) {
@@ -579,6 +645,82 @@ class SonoraPlayerController(
         syncFromController(rebuildQueue = true)
     }
 
+    /** Part 7: Remove duplicate tracks from queue (preserving currently playing item and first occurrence). */
+    fun removeDuplicateQueueItems(): Int {
+        val mc = controller ?: return 0
+        val current = _state.value.queue
+        if (current.size <= 1) return 0
+        val curIdx = mc.currentMediaItemIndex.coerceIn(0, current.lastIndex)
+        val activeItem = current[curIdx]
+        val seen = HashSet<String>()
+        seen.add(activeItem.fingerprint)
+        val keep = mutableListOf<QueueItem>()
+        var newActiveIdx = 0
+        current.forEachIndexed { idx, item ->
+            if (idx == curIdx) {
+                newActiveIdx = keep.size
+                keep.add(item)
+            } else if (seen.add(item.fingerprint)) {
+                keep.add(item)
+            }
+        }
+        val removed = current.size - keep.size
+        if (removed <= 0) return 0
+        undoSnapshot = QueueSnapshot(current, curIdx)
+        applyQueueOrderAroundActive(mc, curIdx, keep, newActiveIdx)
+        syncFromController(rebuildQueue = true)
+        return removed
+    }
+
+    /** Part 7: Clear all tracks before the currently playing item. */
+    fun clearPlayedQueueItems(): Int {
+        val mc = controller ?: return 0
+        val curIdx = mc.currentMediaItemIndex
+        if (curIdx <= 0) return 0
+        val current = _state.value.queue
+        undoSnapshot = QueueSnapshot(current, curIdx)
+        mc.removeMediaItems(0, curIdx)
+        syncFromController(rebuildQueue = true)
+        return curIdx
+    }
+
+    /** Part 7: Clear all tracks after the currently playing item. */
+    fun clearUpcomingQueueItems(): Int {
+        val mc = controller ?: return 0
+        val curIdx = mc.currentMediaItemIndex
+        val count = mc.mediaItemCount
+        if (curIdx >= count - 1) return 0
+        val current = _state.value.queue
+        undoSnapshot = QueueSnapshot(current, curIdx)
+        mc.removeMediaItems(curIdx + 1, count)
+        syncFromController(rebuildQueue = true)
+        return count - (curIdx + 1)
+    }
+
+    /** Part 7: Reshuffle only the upcoming tracks after the currently playing item. */
+    fun reshuffleUpcomingQueueItems() {
+        val mc = controller ?: return
+        val current = _state.value.queue
+        val curIdx = mc.currentMediaItemIndex.coerceIn(0, (current.size - 1).coerceAtLeast(0))
+        if (curIdx >= current.lastIndex - 1) return
+        undoSnapshot = QueueSnapshot(current, curIdx)
+        val beforeAndCurrent = current.subList(0, curIdx + 1)
+        val upcoming = current.subList(curIdx + 1, current.size).shuffled()
+        val next = beforeAndCurrent + upcoming
+        applyQueueOrderAroundActive(mc, curIdx, next, curIdx)
+        syncFromController(rebuildQueue = true)
+    }
+
+    /** Part 7: Append or play-next a list of QueueItems constructed from similar tracks. */
+    fun addTracksToQueueMode(tracks: List<TrackEntity>, playNext: Boolean) {
+        if (tracks.isEmpty()) return
+        if (playNext) {
+            tracks.asReversed().forEach { playNext(it) }
+        } else {
+            tracks.forEach { addToQueue(it) }
+        }
+    }
+
     fun skipToQueueIndex(index: Int) {
         val mc = controller ?: return
         if (index !in 0 until mc.mediaItemCount) return
@@ -595,10 +737,21 @@ class SonoraPlayerController(
 
     fun seekTo(positionMs: Long) {
         val mc = controller ?: return
-        val clamped = positionMs.coerceIn(0L, _durationMs.value.coerceAtLeast(0L))
+        val dur = _durationMs.value.coerceAtLeast(0L)
+        val clamped = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
+        seekHold.onSeekRequested(clamped, android.os.SystemClock.elapsedRealtime())
+        _positionMs.value = clamped
         val args = Bundle().apply { putLong(SonoraSessionCommands.EXTRA_SEEK_POS_MS, clamped) }
         mc.sendCustomCommand(SonoraSessionCommands.CMD_FADE_SEEK, args)
-        _positionMs.value = clamped
+    }
+
+    private fun sendPauseAtEndCommand(enabled: Boolean, mode: SonoraRepeatMode) {
+        val mc = controller ?: return
+        val args = Bundle().apply {
+            putBoolean(SonoraSessionCommands.EXTRA_PAUSE_AT_END, enabled)
+            putString(SonoraSessionCommands.EXTRA_REPEAT_MODE_ID, mode.id)
+        }
+        mc.sendCustomCommand(SonoraSessionCommands.CMD_SET_PAUSE_AT_END, args)
     }
 
     fun skipNext() {
@@ -710,6 +863,7 @@ class SonoraPlayerController(
             SonoraRepeatMode.ONE,
             SonoraRepeatMode.REPEAT_N -> Player.REPEAT_MODE_ONE
         }
+        sendPauseAtEndCommand(mode == SonoraRepeatMode.STOP_AFTER_TRACK, mode)
         _state.update { it.copy(repeatMode = mode, repeatNCount = repeatNCount, repeatRemaining = repeatRemaining) }
         syncFromController(rebuildQueue = false)
     }
@@ -733,6 +887,12 @@ class SonoraPlayerController(
             if (positionMs > start + 500L) st.copy(loopStartMs = start, loopEndMs = positionMs)
             else st
         }
+    }
+
+    fun setLoopRange(startMs: Long, endMs: Long) {
+        val safeStart = startMs.coerceAtLeast(0L)
+        if (endMs <= safeStart + 500L) return
+        _state.update { it.copy(loopStartMs = safeStart, loopEndMs = endMs) }
     }
 
     fun clearAbLoop() {
@@ -834,11 +994,20 @@ class SonoraPlayerController(
         }
     }
 
-    fun startSleepTimer(minutes: Int, finishCurrentTrack: Boolean) {
+    fun startSleepTimer(
+        minutes: Int,
+        finishCurrentTrack: Boolean,
+        finishCurrentAlbum: Boolean = false,
+        fadeOutEnabled: Boolean = true,
+        shakeToExtend: Boolean = false
+    ) {
         val mc = controller ?: return
         val args = Bundle().apply {
             putInt(SonoraSessionCommands.EXTRA_MINUTES, minutes)
             putBoolean(SonoraSessionCommands.EXTRA_FINISH_TRACK, finishCurrentTrack)
+            putBoolean(SonoraSessionCommands.EXTRA_FINISH_ALBUM, finishCurrentAlbum)
+            putBoolean(SonoraSessionCommands.EXTRA_FADE_ENABLED, fadeOutEnabled)
+            putBoolean(SonoraSessionCommands.EXTRA_SHAKE_EXTEND, shakeToExtend)
         }
         val future = mc.sendCustomCommand(SonoraSessionCommands.CMD_START_SLEEP, args)
         future.addListener(

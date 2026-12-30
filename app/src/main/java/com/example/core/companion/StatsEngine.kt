@@ -20,11 +20,27 @@ data class ListeningStatsReport(
     val recent28DayCounts: List<Int> = List(28) { 0 }
 )
 
+enum class StatsPeriod(val label: String, val days: Int?) {
+    WEEKLY("Weekly", 7),
+    MONTHLY("Monthly", 30),
+    ALL_TIME("All time", null)
+}
+
 /**
  * Pure on-device statistics engine computing streaks, calendar heatmap, hour-of-day histogram,
  * top lists, format breakdown, and CSV/JSON raw history exports.
  */
 object StatsEngine {
+
+    fun computeForPeriod(
+        events: List<PlayEventEntity>,
+        period: StatsPeriod,
+        nowMs: Long = System.currentTimeMillis()
+    ): ListeningStatsReport {
+        val days = period.days ?: return compute(events, nowMs)
+        val cutoff = nowMs - days * 86_400_000L
+        return compute(events.filter { it.playedAtMs >= cutoff }, nowMs)
+    }
 
     fun compute(events: List<PlayEventEntity>, nowMs: Long = System.currentTimeMillis()): ListeningStatsReport {
         if (events.isEmpty()) return ListeningStatsReport()

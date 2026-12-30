@@ -49,12 +49,22 @@ import com.example.core.library.data.db.TrackEntity
 import com.example.core.library.sorting.ListSortOption
 import com.example.core.library.sorting.SonoraSorter
 import com.example.core.library.sorting.SortListKeys
+import androidx.compose.runtime.rememberCoroutineScope
+import com.example.core.library.sorting.FabSide
+import com.example.core.library.sorting.ListFabAction
+import com.example.core.library.sorting.LocalListFabConfig
+import com.example.core.library.sorting.LocalPersonalStatesByFp
 import com.example.core.ui.AddToPlaylistSheet
 import com.example.core.ui.SonoraEmptyState
+import com.example.core.ui.SonoraListFab
 import com.example.core.ui.SonoraSelectionActionBar
+import com.example.core.ui.SonoraSelectionInfoDialog
 import com.example.core.ui.SonoraSortPill
 import com.example.core.ui.SonoraTrackRow
+import com.example.core.ui.pickWeightedSurpriseIndex
+import com.example.core.ui.rememberFabVisibleOnScroll
 import com.example.core.ui.shareTracks
+import kotlinx.coroutines.launch
 import com.example.ui.SearchUiState
 import dev.chrisbanes.haze.hazeSource
 
@@ -81,8 +91,12 @@ fun SearchScreen(
     val context = LocalContext.current
     val hazeState = LocalSonoraHazeState.current
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val fabConfig = LocalListFabConfig.current
+    val personalStatesByFp = LocalPersonalStatesByFp.current
     var selectedTrackIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var pendingPlaylistTracks by remember { mutableStateOf<List<TrackEntity>?>(null) }
+    var showSelectionInfoDialog by remember { mutableStateOf(false) }
     val isSelectionMode = selectedTrackIds.isNotEmpty()
     BackHandler(enabled = isSelectionMode) { selectedTrackIds = emptySet() }
     val sortedResults = remember(searchState.results, sortOption) {
@@ -245,6 +259,43 @@ fun SearchScreen(
             }
         }
 
+        val fabVisibleByScroll = rememberFabVisibleOnScroll(listState, fabConfig)
+        if (!isSelectionMode && sortedResults.isNotEmpty()) {
+            SonoraListFab(
+                visibleByScroll = fabVisibleByScroll,
+                config = fabConfig,
+                availableActions = setOf(
+                    ListFabAction.PLAY_ALL,
+                    ListFabAction.SHUFFLE_ALL,
+                    ListFabAction.SURPRISE_ME,
+                    ListFabAction.GO_TO_CURRENT,
+                    ListFabAction.SCROLL_TOP,
+                    ListFabAction.SCROLL_BOTTOM
+                ),
+                onAction = { action ->
+                    when (action) {
+                        ListFabAction.PLAY_ALL -> onPlayFromList(sortedResults, 0)
+                        ListFabAction.SHUFFLE_ALL -> onPlayFromList(sortedResults.shuffled(), 0)
+                        ListFabAction.SURPRISE_ME -> {
+                            val idx = pickWeightedSurpriseIndex(sortedResults, personalStatesByFp)
+                            if (idx >= 0) onPlayFromList(sortedResults, idx)
+                        }
+                        ListFabAction.GO_TO_CURRENT -> {
+                            val idx = sortedResults.indexOfFirst { it.id == currentTrackId }
+                            if (idx >= 0) scope.launch { listState.animateScrollToItem(idx) }
+                        }
+                        ListFabAction.SCROLL_TOP -> scope.launch { listState.animateScrollToItem(0) }
+                        ListFabAction.SCROLL_BOTTOM -> scope.launch { listState.animateScrollToItem(sortedResults.lastIndex) }
+                        else -> Unit
+                    }
+                },
+                modifier = Modifier
+                    .align(if (fabConfig.side == FabSide.END) Alignment.BottomEnd else Alignment.BottomStart)
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = bottomPadding + 8.dp)
+            )
+        }
+
         val selectedTracks = remember(sortedResults, selectedTrackIds) {
             sortedResults.filter { it.id in selectedTrackIds }
         }
@@ -273,7 +324,20 @@ fun SearchScreen(
                 selectedTrackIds = emptySet()
             },
             onRemove = null,
+            onInvertSelection = {
+                val allIds = sortedResults.mapTo(HashSet()) { it.id }
+                selectedTrackIds = allIds - selectedTrackIds
+            },
+            onShowInfo = if (selectedTracks.isNotEmpty()) { { showSelectionInfoDialog = true } } else null,
             modifier = Modifier.align(Alignment.BottomCenter)
+        )
+    }
+
+    if (showSelectionInfoDialog) {
+        val selectedTracks = sortedResults.filter { it.id in selectedTrackIds }
+        SonoraSelectionInfoDialog(
+            tracks = selectedTracks,
+            onDismiss = { showSelectionInfoDialog = false }
         )
     }
 

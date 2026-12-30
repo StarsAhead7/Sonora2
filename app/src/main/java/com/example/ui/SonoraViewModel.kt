@@ -62,6 +62,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -370,8 +371,13 @@ class SonoraViewModel @Inject constructor(
     }
 
     // Playback & queue delegation
-    fun playFromList(tracks: List<TrackEntity>, startIndex: Int) {
-        playerController.playFromList(tracks, startIndex)
+    fun playFromList(
+        tracks: List<TrackEntity>,
+        startIndex: Int,
+        contextKey: String? = null,
+        startPositionMs: Long = 0L
+    ) {
+        playerController.playFromList(tracks, startIndex, contextKey = contextKey, startPositionMs = startPositionMs)
     }
 
     fun playNext(track: TrackEntity) {
@@ -400,6 +406,16 @@ class SonoraViewModel @Inject constructor(
 
     fun undoLastQueueChange() {
         playerController.undoLastQueueChange()
+    }
+
+    fun removeDuplicateQueueItems(): Int = playerController.removeDuplicateQueueItems()
+
+    fun clearPlayedQueueItems(): Int = playerController.clearPlayedQueueItems()
+
+    fun clearUpcomingQueueItems(): Int = playerController.clearUpcomingQueueItems()
+
+    fun reshuffleUpcomingQueueItems() {
+        playerController.reshuffleUpcomingQueueItems()
     }
 
     fun skipToQueueIndex(index: Int) {
@@ -446,6 +462,10 @@ class SonoraViewModel @Inject constructor(
         playerController.setLoopPointB()
     }
 
+    fun setLoopRange(startMs: Long, endMs: Long) {
+        playerController.setLoopRange(startMs, endMs)
+    }
+
     fun clearAbLoop() {
         playerController.clearAbLoop()
     }
@@ -458,8 +478,14 @@ class SonoraViewModel @Inject constructor(
         playerController.clearPlaybackError()
     }
 
-    fun startSleepTimer(minutes: Int, finishCurrentTrack: Boolean) {
-        playerController.startSleepTimer(minutes, finishCurrentTrack)
+    fun startSleepTimer(
+        minutes: Int,
+        finishCurrentTrack: Boolean,
+        finishCurrentAlbum: Boolean = false,
+        fadeOutEnabled: Boolean = true,
+        shakeToExtend: Boolean = false
+    ) {
+        playerController.startSleepTimer(minutes, finishCurrentTrack, finishCurrentAlbum, fadeOutEnabled, shakeToExtend)
     }
 
     fun extendSleepTimer() {
@@ -787,6 +813,24 @@ class SonoraViewModel @Inject constructor(
         }
     }
 
+    fun updateNowPlayingInfoConfig(config: com.example.core.library.sorting.NowPlayingInfoConfig) {
+        viewModelScope.launch {
+            settingsRepo.setNowPlayingInfoConfig(config)
+        }
+    }
+
+    fun updateListFabConfig(config: com.example.core.library.sorting.ListFabConfig) {
+        viewModelScope.launch {
+            settingsRepo.setListFabConfig(config)
+        }
+    }
+
+    fun setCustomOrderUnlocked(listKey: String, unlocked: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setCustomOrderUnlocked(listKey, unlocked)
+        }
+    }
+
     fun setLyricsFolderTreeUri(uriString: String) {
         viewModelScope.launch { settingsRepo.setLyricsFolderTreeUri(uriString) }
     }
@@ -904,8 +948,112 @@ class SonoraViewModel @Inject constructor(
         hub.addNote("track", fingerprint, body, timestampMs)
     }
 
+    fun addTrackNoteWithPhoto(fingerprint: String, body: String, timestampMs: Long?, photoUri: String?) {
+        if (fingerprint.isBlank() || (body.isBlank() && photoUri.isNullOrBlank())) return
+        viewModelScope.launch(Dispatchers.IO) {
+            database.phaseDao().insertNote(
+                NoteEntity(
+                    targetType = "track",
+                    targetKey = fingerprint,
+                    body = body.trim().ifBlank { "Memory" },
+                    timestampMs = timestampMs,
+                    photoUri = photoUri
+                )
+            )
+        }
+    }
+
     fun deleteNote(id: Long) {
         hub.deleteNote(id)
+    }
+
+    fun observeListMemory(contextKey: String): Flow<com.example.core.library.data.db.ListPlaybackMemoryEntity?> =
+        database.v7FeaturesDao().observeListMemory(contextKey)
+
+    val allListMemories: StateFlow<Map<String, com.example.core.library.data.db.ListPlaybackMemoryEntity>> =
+        database.v7FeaturesDao().observeAllListMemories()
+            .map { list -> list.associateBy { it.contextKey } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    fun observeAbLoops(fingerprint: String): Flow<List<com.example.core.library.data.db.SavedAbLoopEntity>> =
+        if (fingerprint.isBlank()) flowOf(emptyList())
+        else database.v7FeaturesDao().observeAbLoops(fingerprint)
+
+    fun saveAbLoop(fingerprint: String, label: String, startMs: Long, endMs: Long, speed: Float) {
+        if (fingerprint.isBlank() || endMs <= startMs) return
+        viewModelScope.launch(Dispatchers.IO) {
+            database.v7FeaturesDao().insertAbLoop(
+                com.example.core.library.data.db.SavedAbLoopEntity(
+                    fingerprint = fingerprint,
+                    label = label.trim().ifBlank { "Loop" },
+                    startMs = startMs,
+                    endMs = endMs,
+                    speed = speed.coerceIn(0.5f, 2.0f)
+                )
+            )
+        }
+    }
+
+    fun deleteAbLoop(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.v7FeaturesDao().deleteAbLoop(id)
+        }
+    }
+
+    fun observeCustomOrder(listKey: String): Flow<List<String>> =
+        database.v7FeaturesDao().observeCustomOrder(listKey).map { rows -> rows.map { it.itemKey } }
+
+    fun saveCustomOrder(listKey: String, itemKeys: List<String>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val dao = database.v7FeaturesDao()
+            dao.clearCustomOrder(listKey)
+            if (itemKeys.isNotEmpty()) {
+                dao.upsertCustomOrder(
+                    itemKeys.mapIndexed { idx, key ->
+                        com.example.core.library.data.db.ListCustomOrderEntity(
+                            listKey = listKey,
+                            itemKey = key,
+                            position = idx
+                        )
+                    }
+                )
+            }
+        }
+    }
+
+    fun setRatingHalfStarsBatch(fingerprints: Collection<String>, halfStars: Int) {
+        if (fingerprints.isEmpty()) return
+        val clamped = halfStars.coerceIn(0, 10)
+        viewModelScope.launch(Dispatchers.IO) {
+            val dao = database.personalStateDao()
+            for (fp in fingerprints) {
+                if (fp.isBlank()) continue
+                val existing = dao.observeState(fp).first()
+                    ?: com.example.core.library.data.db.TrackPersonalStateEntity(fingerprint = fp)
+                dao.upsert(existing.copy(ratingHalfStars = clamped))
+            }
+        }
+    }
+
+    fun setTrackTrimPoints(fingerprint: String, startMs: Long, endMs: Long) {
+        if (fingerprint.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val dao = database.personalStateDao()
+            val existing = dao.observeState(fingerprint).first()
+                ?: com.example.core.library.data.db.TrackPersonalStateEntity(fingerprint = fingerprint)
+            dao.upsert(
+                existing.copy(
+                    trimStartMs = startMs.coerceAtLeast(0L),
+                    trimEndMs = endMs.coerceAtLeast(0L)
+                )
+            )
+        }
+    }
+
+    fun mergePlaylistsIntoNew(name: String, tracks: List<TrackEntity>) {
+        val clean = name.trim()
+        if (clean.isEmpty() || tracks.isEmpty()) return
+        hub.createPlaylistAndAddTracks(clean, tracks.distinctBy { it.fingerprint })
     }
 
     fun updateCompanion(transform: (CompanionPreferences) -> CompanionPreferences) {

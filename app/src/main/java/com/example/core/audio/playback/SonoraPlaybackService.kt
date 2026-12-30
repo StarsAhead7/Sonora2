@@ -78,20 +78,29 @@ object SonoraSessionCommands {
     const val ACTION_SET_BIT_PERFECT = "com.aistudio.sonora.ACTION_SET_BIT_PERFECT"
     const val ACTION_FADE_TOGGLE_PLAY = "com.aistudio.sonora.ACTION_FADE_TOGGLE_PLAY"
     const val ACTION_FADE_SEEK = "com.aistudio.sonora.ACTION_FADE_SEEK"
+    const val ACTION_SET_PAUSE_AT_END = "com.aistudio.sonora.ACTION_SET_PAUSE_AT_END"
 
     const val EXTRA_MINUTES = "minutes"
     const val EXTRA_FINISH_TRACK = "finish_track"
+    const val EXTRA_FINISH_ALBUM = "finish_album"
+    const val EXTRA_FADE_ENABLED = "fade_enabled"
+    const val EXTRA_SHAKE_EXTEND = "shake_extend"
     const val EXTRA_EXPAND_PLAYER = "expand_player"
     const val EXTRA_SLEEP_ACTIVE = "sleep_active"
     const val EXTRA_SLEEP_REMAINING_MS = "sleep_remaining_ms"
     const val EXTRA_SLEEP_TOTAL_MS = "sleep_total_ms"
     const val EXTRA_SLEEP_FINISH_TRACK = "sleep_finish_track"
+    const val EXTRA_SLEEP_FINISH_ALBUM = "sleep_finish_album"
+    const val EXTRA_SLEEP_FADE_ENABLED = "sleep_fade_enabled"
+    const val EXTRA_SLEEP_SHAKE_EXTEND = "sleep_shake_extend"
     const val EXTRA_SLEEP_WAITING = "sleep_waiting"
     const val EXTRA_SPEED = "speed"
     const val EXTRA_PITCH_SEMITONES = "pitch_semitones"
     const val EXTRA_LINK_SPEED_PITCH = "link_speed_pitch"
     const val EXTRA_BIT_PERFECT = "bit_perfect"
     const val EXTRA_SEEK_POS_MS = "seek_pos_ms"
+    const val EXTRA_PAUSE_AT_END = "pause_at_end"
+    const val EXTRA_REPEAT_MODE_ID = "repeat_mode_id"
 
     const val EXTRA_INSTANCE_ID = "instance_id"
     const val EXTRA_TRACK_ID = "track_id"
@@ -116,6 +125,7 @@ object SonoraSessionCommands {
     val CMD_SET_BIT_PERFECT = SessionCommand(ACTION_SET_BIT_PERFECT, Bundle.EMPTY)
     val CMD_FADE_TOGGLE_PLAY = SessionCommand(ACTION_FADE_TOGGLE_PLAY, Bundle.EMPTY)
     val CMD_FADE_SEEK = SessionCommand(ACTION_FADE_SEEK, Bundle.EMPTY)
+    val CMD_SET_PAUSE_AT_END = SessionCommand(ACTION_SET_PAUSE_AT_END, Bundle.EMPTY)
 }
 
 fun QueueItem.toMediaItem(): MediaItem {
@@ -231,6 +241,29 @@ class SonoraPlaybackService : MediaLibraryService() {
     private var userInitiatedPlayback: Boolean = false
     private var activeTrackAccumulatedMs: Long = 0L
     private var activeTrackPlayCounted: Boolean = false
+    private var currentRepeatModeId: String = SonoraRepeatMode.OFF.id
+    private var activeTrimStartMs: Long = 0L
+    private var activeTrimEndMs: Long = 0L
+    private var trimEnforcedForInstanceId: Long = -1L
+    private var sleepAlbumName: String? = null
+    private var lastShakeAtMs: Long = 0L
+    private var sensorManager: android.hardware.SensorManager? = null
+    private var accelerometer: android.hardware.Sensor? = null
+    private val shakeListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(event: android.hardware.SensorEvent) {
+            if (!sleepTimerState.isActive || !sleepTimerState.shakeToExtend) return
+            val x = event.values[0]
+            val y = event.values[1]
+            val z = event.values[2]
+            val gForce = kotlin.math.sqrt((x * x + y * y + z * z) / (9.81f * 9.81f))
+            val now = System.currentTimeMillis()
+            if (gForce > 2.3f && now - lastShakeAtMs > 2_500L) {
+                lastShakeAtMs = now
+                extendSleepTimer(5)
+            }
+        }
+        override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) = Unit
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -315,7 +348,8 @@ class SonoraPlaybackService : MediaLibraryService() {
         !SonoraDspRuntime.bitPerfectBypassActive &&
             (currentAudioPrefs.transitionMode == "crossfade" || currentAudioPrefs.transitionMode == "dj_filter") &&
             currentAudioPrefs.crossfadeMs >= 500 &&
-            !sleepTimerState.waitingForTrackEnd
+            !sleepTimerState.waitingForTrackEnd &&
+            !player.pauseAtEndOfMediaItems
 
     private fun targetBaseVolume(): Float = sleepTimerState.volumeMultiplier()
 
@@ -415,7 +449,21 @@ class SonoraPlaybackService : MediaLibraryService() {
         crossfadeMonitorJob = serviceScope.launch {
             while (isActive) {
                 delay(250L)
-                if (!player.isPlaying || !isCrossfadeActive() || crossfadeJob?.isActive == true) continue
+                if (!player.isPlaying) continue
+                // Enforce custom track trimEndMs if set for the active track
+                if (activeTrimEndMs > 0L && activeTrimEndMs > activeTrimStartMs + 500L) {
+                    val curPos = player.currentPosition
+                    if (curPos >= activeTrimEndMs) {
+                        activeTrimEndMs = 0L // guard double skip
+                        if (player.hasNextMediaItem()) {
+                            player.seekToNextMediaItem()
+                        } else {
+                            player.pause()
+                        }
+                        continue
+                    }
+                }
+                if (!isCrossfadeActive() || crossfadeJob?.isActive == true) continue
                 val dur = player.duration
                 if (dur <= 3_000L || !player.hasNextMediaItem()) continue
                 val pos = player.currentPosition
@@ -519,6 +567,9 @@ class SonoraPlaybackService : MediaLibraryService() {
             SonoraControlActions.ACTION_PREV -> {
                 if (player.currentPosition > 3_000L || !player.hasPreviousMediaItem()) player.seekTo(0L)
                 else player.seekToPreviousMediaItem()
+            }
+            SonoraControlActions.ACTION_TOGGLE_FAVORITE -> {
+                toggleFavoriteForCurrentTrack()
             }
             SonoraControlActions.ACTION_ALARM_FIRE -> {
                 val playlistId = intent.getLongExtra(SonoraControlActions.EXTRA_ALARM_PLAYLIST_ID, -1L)
@@ -649,10 +700,22 @@ class SonoraPlaybackService : MediaLibraryService() {
         SonoraPlaybackSnapshot.title = item?.title.orEmpty()
         SonoraPlaybackSnapshot.artist = item?.artist.orEmpty()
         SonoraPlaybackSnapshot.isPlaying = player.isPlaying
+        SonoraPlaybackSnapshot.isFavorite = currentFavorite
         // AppWidgetManager IPC can stall the main thread (shared process with UI); dispatch on IO.
         widgetUpdateJob?.cancel()
         val appContext = applicationContext
+        val trackId = item?.trackId ?: -1L
         widgetUpdateJob = serviceScope.launch(Dispatchers.IO) {
+            if (trackId > 0L) {
+                val cached = runCatching { database.artCacheDao().getByTrackId(trackId) }.getOrNull()
+                SonoraPlaybackSnapshot.coverPath = cached?.thumbPath?.takeIf { it.isNotBlank() }
+                    ?: cached?.coverPath?.takeIf { it.isNotBlank() }
+                SonoraPlaybackSnapshot.accentColorArgb = cached?.vibrantArgb?.takeIf { it != 0 }
+                    ?: cached?.dominantArgb?.takeIf { it != 0 }
+            } else {
+                SonoraPlaybackSnapshot.coverPath = null
+                SonoraPlaybackSnapshot.accentColorArgb = null
+            }
             runCatching { SonoraWidgetProvider.updateAll(appContext) }
         }
     }
@@ -684,6 +747,7 @@ class SonoraPlaybackService : MediaLibraryService() {
         snapshotLoopJob?.cancel()
         queuePersistJob?.cancel()
         widgetUpdateJob?.cancel()
+        unregisterShakeSensor()
         SonoraDspRuntime.transitionFilterAmount = 0f
         player.removeListener(playerListener)
         mediaSession.release()
@@ -711,9 +775,16 @@ class SonoraPlaybackService : MediaLibraryService() {
             activeTrackAccumulatedMs = 0L
             activeTrackPlayCounted = false
             activeTrackStartedAtMs = if (player.isPlaying) System.currentTimeMillis() else 0L
-            if (sleepTimerState.waitingForTrackEnd && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+            if (sleepTimerState.finishCurrentAlbum && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                val targetAlbum = sleepAlbumName.orEmpty()
+                val nextAlbum = parsedItem?.album.orEmpty()
+                if (targetAlbum.isNotBlank() && nextAlbum != targetAlbum) {
+                    cancelSleepTimerInternal(pausePlayer = true)
+                }
+            } else if (sleepTimerState.waitingForTrackEnd && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                 cancelSleepTimerInternal(pausePlayer = true)
             }
+            loadAndApplyTrimPoints(parsedItem)
 
             val tFavStart = android.os.SystemClock.elapsedRealtimeNanos()
             refreshFavoriteForCurrentTrack(parsedItem?.fingerprint)
@@ -855,11 +926,52 @@ class SonoraPlaybackService : MediaLibraryService() {
         val newFav = !currentFavorite
         currentFavorite = newFav
         updateCustomLayout()
+        publishWidgetSnapshot()
         serviceScope.launch(Dispatchers.IO) {
             val dao = database.personalStateDao()
             val existing = dao.observeState(fp).first() ?: TrackPersonalStateEntity(fingerprint = fp)
             dao.upsert(existing.copy(isFavorite = newFav))
         }
+    }
+
+    private fun loadAndApplyTrimPoints(item: QueueItem?) {
+        activeTrimStartMs = 0L
+        activeTrimEndMs = 0L
+        val fp = item?.fingerprint.orEmpty()
+        val instId = item?.instanceId ?: -1L
+        if (fp.isBlank()) return
+        serviceScope.launch {
+            val state = withContext(Dispatchers.IO) {
+                runCatching { database.personalStateDao().observeState(fp).first() }.getOrNull()
+            } ?: return@launch
+            if (activeTrackItem?.instanceId != instId) return@launch
+            activeTrimStartMs = state.trimStartMs.coerceAtLeast(0L)
+            activeTrimEndMs = state.trimEndMs.coerceAtLeast(0L)
+            if (activeTrimStartMs > 0L && trimEnforcedForInstanceId != instId && player.currentPosition < activeTrimStartMs) {
+                trimEnforcedForInstanceId = instId
+                player.seekTo(activeTrimStartMs)
+            }
+        }
+    }
+
+    private fun registerShakeSensorIfNeeded() {
+        if (!sleepTimerState.isActive || !sleepTimerState.shakeToExtend) {
+            unregisterShakeSensor()
+            return
+        }
+        val mgr = sensorManager ?: (getSystemService(Context.SENSOR_SERVICE) as? android.hardware.SensorManager).also {
+            sensorManager = it
+            accelerometer = it?.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)
+        }
+        val accel = accelerometer ?: return
+        runCatching {
+            mgr?.unregisterListener(shakeListener)
+            mgr?.registerListener(shakeListener, accel, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+        }
+    }
+
+    private fun unregisterShakeSensor() {
+        runCatching { sensorManager?.unregisterListener(shakeListener) }
     }
 
     private fun restorePersistedQueueIfEnabled() {
@@ -882,7 +994,8 @@ class SonoraPlaybackService : MediaLibraryService() {
 
             val startIdx = (snapshot?.currentQueueIndex ?: 0).coerceIn(0, mediaItems.lastIndex)
             val startPos = (snapshot?.positionMs ?: 0L).coerceAtLeast(0L)
-            val repeatMode = when (SonoraRepeatMode.fromId(snapshot?.repeatMode)) {
+            val restoredRepeatMode = SonoraRepeatMode.fromId(snapshot?.repeatMode)
+            val repeatMode = when (restoredRepeatMode) {
                 SonoraRepeatMode.OFF,
                 SonoraRepeatMode.STOP_AFTER_TRACK,
                 SonoraRepeatMode.STOP_AFTER_QUEUE -> Player.REPEAT_MODE_OFF
@@ -890,10 +1003,12 @@ class SonoraPlaybackService : MediaLibraryService() {
                 SonoraRepeatMode.ONE,
                 SonoraRepeatMode.REPEAT_N -> Player.REPEAT_MODE_ONE
             }
+            currentRepeatModeId = restoredRepeatMode.id
             val shuffleEnabled = SonoraShuffleMode.fromId(snapshot?.shuffleMode) != SonoraShuffleMode.OFF
 
             player.setMediaItems(mediaItems, startIdx, startPos)
             player.repeatMode = repeatMode
+            player.pauseAtEndOfMediaItems = restoredRepeatMode == SonoraRepeatMode.STOP_AFTER_TRACK
             player.shuffleModeEnabled = shuffleEnabled
             player.prepare()
             isQueueDirty = false
@@ -922,10 +1037,13 @@ class SonoraPlaybackService : MediaLibraryService() {
         val currentIndex = player.currentMediaItemIndex.coerceAtLeast(0)
         val positionMs = player.currentPosition.coerceAtLeast(0L)
         val shuffleStr = if (player.shuffleModeEnabled) "random" else "off"
-        val repeatStr = when (player.repeatMode) {
-            Player.REPEAT_MODE_ALL -> "all"
-            Player.REPEAT_MODE_ONE -> "one"
-            else -> "off"
+        val repeatStr = when {
+            player.pauseAtEndOfMediaItems -> SonoraRepeatMode.STOP_AFTER_TRACK.id
+            currentRepeatModeId == SonoraRepeatMode.STOP_AFTER_QUEUE.id -> SonoraRepeatMode.STOP_AFTER_QUEUE.id
+            currentRepeatModeId == SonoraRepeatMode.REPEAT_N.id -> SonoraRepeatMode.REPEAT_N.id
+            player.repeatMode == Player.REPEAT_MODE_ALL -> SonoraRepeatMode.ALL.id
+            player.repeatMode == Player.REPEAT_MODE_ONE -> SonoraRepeatMode.ONE.id
+            else -> SonoraRepeatMode.OFF.id
         }
         val activeFp = preParsedFp ?: player.currentMediaItem?.mediaMetadata?.extras
             ?.getString(SonoraSessionCommands.EXTRA_FINGERPRINT).orEmpty()
@@ -971,21 +1089,42 @@ class SonoraPlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun startSleepTimer(minutes: Int, finishCurrentTrack: Boolean) {
+    private fun startSleepTimer(
+        minutes: Int,
+        finishCurrentTrack: Boolean,
+        finishCurrentAlbum: Boolean = false,
+        fadeOutEnabled: Boolean = true,
+        shakeToExtend: Boolean = false
+    ) {
         sleepJob?.cancel()
-        val fadeSec = if (SonoraDspRuntime.bitPerfectBypassActive) 0 else currentAudioPrefs.sleepFadeSec.coerceIn(5, 60)
-        sleepTimerState = SleepTimerState.start(minutes, finishCurrentTrack, fadeOutSeconds = fadeSec)
+        val fadeSec = if (SonoraDspRuntime.bitPerfectBypassActive || !fadeOutEnabled) 0
+        else currentAudioPrefs.sleepFadeSec.coerceIn(5, 60)
+        sleepAlbumName = if (finishCurrentAlbum) {
+            player.currentMediaItem?.mediaMetadata?.albumTitle?.toString()
+        } else null
+        sleepTimerState = SleepTimerState.start(
+            minutes = minutes,
+            finishCurrentTrack = finishCurrentTrack,
+            fadeOutSeconds = fadeSec,
+            finishCurrentAlbum = finishCurrentAlbum,
+            fadeOutEnabled = fadeOutEnabled,
+            shakeToExtend = shakeToExtend
+        )
         player.volume = 1f
-        sleepJob = serviceScope.launch {
-            while (isActive && sleepTimerState.isActive) {
-                delay(500L)
-                val (nextState, shouldPause) = SleepTimerState.tick(sleepTimerState, 500L)
-                sleepTimerState = nextState
-                player.volume = sleepTimerState.volumeMultiplier()
-                if (shouldPause) {
-                    player.pause()
-                    player.volume = 1f
-                    break
+        registerShakeSensorIfNeeded()
+        if (!finishCurrentAlbum) {
+            sleepJob = serviceScope.launch {
+                while (isActive && sleepTimerState.isActive) {
+                    delay(500L)
+                    val (nextState, shouldPause) = SleepTimerState.tick(sleepTimerState, 500L)
+                    sleepTimerState = nextState
+                    player.volume = sleepTimerState.volumeMultiplier()
+                    if (shouldPause) {
+                        unregisterShakeSensor()
+                        player.pause()
+                        player.volume = 1f
+                        break
+                    }
                 }
             }
         }
@@ -996,14 +1135,35 @@ class SonoraPlaybackService : MediaLibraryService() {
             startSleepTimer(addMinutes, finishCurrentTrack = false)
             return
         }
+        val wasAlbum = sleepTimerState.finishCurrentAlbum
         sleepTimerState = SleepTimerState.extend(sleepTimerState, addMinutes)
+        sleepAlbumName = null
         player.volume = sleepTimerState.volumeMultiplier()
+        if (wasAlbum) {
+            sleepJob?.cancel()
+            sleepJob = serviceScope.launch {
+                while (isActive && sleepTimerState.isActive) {
+                    delay(500L)
+                    val (nextState, shouldPause) = SleepTimerState.tick(sleepTimerState, 500L)
+                    sleepTimerState = nextState
+                    player.volume = sleepTimerState.volumeMultiplier()
+                    if (shouldPause) {
+                        unregisterShakeSensor()
+                        player.pause()
+                        player.volume = 1f
+                        break
+                    }
+                }
+            }
+        }
     }
 
     private fun cancelSleepTimerInternal(pausePlayer: Boolean) {
         sleepJob?.cancel()
         sleepJob = null
+        sleepAlbumName = null
         sleepTimerState = SleepTimerState()
+        unregisterShakeSensor()
         player.volume = 1f
         if (pausePlayer) player.pause()
     }
@@ -1013,6 +1173,9 @@ class SonoraPlaybackService : MediaLibraryService() {
         putLong(SonoraSessionCommands.EXTRA_SLEEP_REMAINING_MS, sleepTimerState.remainingMs)
         putLong(SonoraSessionCommands.EXTRA_SLEEP_TOTAL_MS, sleepTimerState.totalDurationMs)
         putBoolean(SonoraSessionCommands.EXTRA_SLEEP_FINISH_TRACK, sleepTimerState.finishCurrentTrack)
+        putBoolean(SonoraSessionCommands.EXTRA_SLEEP_FINISH_ALBUM, sleepTimerState.finishCurrentAlbum)
+        putBoolean(SonoraSessionCommands.EXTRA_SLEEP_FADE_ENABLED, sleepTimerState.fadeOutEnabled)
+        putBoolean(SonoraSessionCommands.EXTRA_SLEEP_SHAKE_EXTEND, sleepTimerState.shakeToExtend)
         putBoolean(SonoraSessionCommands.EXTRA_SLEEP_WAITING, sleepTimerState.waitingForTrackEnd)
     }
 
@@ -1033,6 +1196,7 @@ class SonoraPlaybackService : MediaLibraryService() {
                 .add(SonoraSessionCommands.CMD_SET_BIT_PERFECT)
                 .add(SonoraSessionCommands.CMD_FADE_TOGGLE_PLAY)
                 .add(SonoraSessionCommands.CMD_FADE_SEEK)
+                .add(SonoraSessionCommands.CMD_SET_PAUSE_AT_END)
                 .build()
             return MediaSession.ConnectionResult.accept(
                 sessionCommands,
@@ -1059,7 +1223,10 @@ class SonoraPlaybackService : MediaLibraryService() {
                 SonoraSessionCommands.ACTION_START_SLEEP_TIMER -> {
                     val mins = args.getInt(SonoraSessionCommands.EXTRA_MINUTES, 15)
                     val finish = args.getBoolean(SonoraSessionCommands.EXTRA_FINISH_TRACK, false)
-                    startSleepTimer(mins, finish)
+                    val finishAlbum = args.getBoolean(SonoraSessionCommands.EXTRA_FINISH_ALBUM, false)
+                    val fadeEnabled = args.getBoolean(SonoraSessionCommands.EXTRA_FADE_ENABLED, true)
+                    val shake = args.getBoolean(SonoraSessionCommands.EXTRA_SHAKE_EXTEND, false)
+                    startSleepTimer(mins, finish, finishAlbum, fadeEnabled, shake)
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, sleepStateBundle()))
                 }
                 SonoraSessionCommands.ACTION_EXTEND_SLEEP_TIMER -> {
@@ -1095,6 +1262,21 @@ class SonoraPlaybackService : MediaLibraryService() {
                 SonoraSessionCommands.ACTION_FADE_SEEK -> {
                     val pos = args.getLong(SonoraSessionCommands.EXTRA_SEEK_POS_MS, player.currentPosition)
                     seekWithOptionalFade(pos)
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                SonoraSessionCommands.ACTION_SET_PAUSE_AT_END -> {
+                    val pauseAtEnd = args.getBoolean(SonoraSessionCommands.EXTRA_PAUSE_AT_END, false)
+                    val modeId = args.getString(SonoraSessionCommands.EXTRA_REPEAT_MODE_ID)
+                    player.pauseAtEndOfMediaItems = pauseAtEnd
+                    if (!modeId.isNullOrBlank()) {
+                        currentRepeatModeId = modeId
+                    } else if (pauseAtEnd) {
+                        currentRepeatModeId = SonoraRepeatMode.STOP_AFTER_TRACK.id
+                    }
+                    if (pauseAtEnd) {
+                        cancelActiveCrossfadeAndRestore()
+                    }
+                    persistSnapshotNow()
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
             }

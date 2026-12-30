@@ -68,6 +68,25 @@ import com.example.core.library.data.db.PlaylistSummary
 import com.example.core.library.data.db.TrackEntity
 import com.example.core.library.data.prefs.NavTab
 import com.example.core.library.data.prefs.SonoraSettings
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
+import com.example.core.companion.HomeDiscoveryHelpers
+import com.example.core.library.data.db.MoodEntity
+import com.example.core.library.data.db.NoteEntity
+import com.example.core.library.data.db.TrackMoodCrossRef
+import com.example.core.library.data.db.TrackPersonalStateEntity
+import java.io.File
 import com.example.core.ui.AddToPlaylistSheet
 import com.example.core.ui.SonoraEmptyState
 import com.example.core.ui.SonoraSelectionActionBar
@@ -98,12 +117,19 @@ fun HomeScreen(
     onSaveScroll: ((Int, Int) -> Unit)? = null,
     playlists: List<PlaylistSummary> = emptyList(),
     onAddTracksToPlaylist: (Long, List<TrackEntity>) -> Unit = { _, _ -> },
-    onCreatePlaylistAndAdd: (String, List<TrackEntity>) -> Unit = { _, _ -> }
+    onCreatePlaylistAndAdd: (String, List<TrackEntity>) -> Unit = { _, _ -> },
+    moods: List<MoodEntity> = emptyList(),
+    trackMoods: List<TrackMoodCrossRef> = emptyList(),
+    allNotes: List<NoteEntity> = emptyList(),
+    personalStates: Map<String, TrackPersonalStateEntity> = emptyMap(),
+    onOpenStats: () -> Unit = {},
+    onOpenDuplicates: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val hazeState = LocalSonoraHazeState.current
     var selectedTrackIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var pendingPlaylistTracks by remember { mutableStateOf<List<TrackEntity>?>(null) }
+    var showMoodMixSheet by remember { mutableStateOf(false) }
     val isSelectionMode = selectedTrackIds.isNotEmpty()
     BackHandler(enabled = isSelectionMode) { selectedTrackIds = emptySet() }
     val listState = androidx.compose.runtime.remember {
@@ -117,14 +143,21 @@ fun HomeScreen(
             onSaveScroll?.invoke(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
         }
     }
-    val greeting = androidx.compose.runtime.remember {
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        when (hour) {
-            in 5..11 -> Triple("Good morning", "Fresh tracks for your day", Icons.Rounded.WbSunny)
-            in 12..16 -> Triple("Good afternoon", "Keep the rhythm going", Icons.Rounded.WbTwilight)
-            in 17..21 -> Triple("Good evening", "Time to unwind with your music", Icons.Rounded.NightsStay)
-            else -> Triple("Late night listening", "Calm tunes for quiet hours", Icons.Rounded.Bedtime)
+    val timePreset = remember {
+        HomeDiscoveryHelpers.timeOfDayPresetForHour(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
+    }
+    val greeting = remember(timePreset) {
+        val icon = when (timePreset) {
+            HomeDiscoveryHelpers.TimeOfDayPreset.MORNING -> Icons.Rounded.WbSunny
+            HomeDiscoveryHelpers.TimeOfDayPreset.AFTERNOON -> Icons.Rounded.WbTwilight
+            HomeDiscoveryHelpers.TimeOfDayPreset.EVENING -> Icons.Rounded.NightsStay
+            HomeDiscoveryHelpers.TimeOfDayPreset.LATE_NIGHT -> Icons.Rounded.Bedtime
         }
+        Triple(timePreset.greeting, timePreset.subtitle, icon)
+    }
+    val onThisDayNotes = remember(allNotes) { HomeDiscoveryHelpers.findOnThisDayNotes(allNotes) }
+    val forgottenFavorites = remember(allTracks, personalStates) {
+        HomeDiscoveryHelpers.findForgottenFavorites(allTracks, personalStates)
     }
 
     val glowCollapseProvider: () -> Float = {
@@ -294,17 +327,149 @@ fun HomeScreen(
                         }
                         FilledTonalButton(
                             onClick = {
-                                if (recentlyAdded.isNotEmpty()) onPlayFromList(recentlyAdded, 0)
+                                val mix = HomeDiscoveryHelpers.buildTimeOfDayMix(
+                                    tracks = allTracks,
+                                    moods = moods,
+                                    trackMoods = trackMoods,
+                                    personalStates = personalStates,
+                                    preset = timePreset
+                                )
+                                if (mix.isNotEmpty()) onPlayFromList(mix, 0)
                             },
                             shape = CircleShape,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(52.dp)
-                                .testTag("home_play_recent")
+                                .testTag("home_time_mix")
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text("Play recent")
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text(timePreset.mixLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+
+                // Discovery & studio shortcuts
+                item(key = "home_discovery_chips", contentType = "chips") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { showMoodMixSheet = true },
+                            leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(18.dp)) },
+                            label = { Text("Mood mix") },
+                            modifier = Modifier.testTag("home_chip_mood_mix")
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = onOpenStats,
+                            leadingIcon = { Icon(Icons.Rounded.BarChart, null, modifier = Modifier.size(18.dp)) },
+                            label = { Text("Stats & Recap") },
+                            modifier = Modifier.testTag("home_chip_stats")
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = onOpenDuplicates,
+                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(18.dp)) },
+                            label = { Text("Duplicates") },
+                            modifier = Modifier.testTag("home_chip_duplicates")
+                        )
+                    }
+                }
+
+                // On This Day song memory card
+                if (onThisDayNotes.isNotEmpty()) {
+                    val featured = onThisDayNotes.first()
+                    val matchedTrack = allTracks.firstOrNull { it.fingerprint == featured.targetKey }
+                    item(key = "home_on_this_day", contentType = "memory") {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                            onClick = {
+                                if (matchedTrack != null) onPlayFromList(listOf(matchedTrack), 0)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                if (!featured.photoUri.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = File(featured.photoUri),
+                                        contentDescription = "Memory photo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.size(52.dp).clip(RoundedCornerShape(14.dp))
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "On this day",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
+                                    )
+                                    Text(
+                                        featured.body,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    matchedTrack?.let {
+                                        Text(
+                                            "${it.title} · ${it.artist}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.75f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Forgotten Favorites discovery card
+                if (forgottenFavorites.isNotEmpty()) {
+                    item(key = "home_forgotten_favorites", contentType = "discovery") {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Forgotten favorites",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Text(
+                                        "${forgottenFavorites.size} loved tracks you haven't played in 60+ days",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                    )
+                                }
+                                Button(onClick = { onPlayFromList(forgottenFavorites, 0) }) {
+                                    Text("Play mix")
+                                }
+                            }
                         }
                     }
                 }
@@ -431,6 +596,93 @@ fun HomeScreen(
             },
             onDismiss = { pendingPlaylistTracks = null }
         )
+    }
+
+    if (showMoodMixSheet) {
+        MoodMixSheet(
+            moods = moods,
+            onBuildMix = { selectedMoodIds, energy ->
+                val mix = HomeDiscoveryHelpers.buildMoodMix(
+                    tracks = allTracks,
+                    moodIds = selectedMoodIds,
+                    trackMoods = trackMoods,
+                    personalStates = personalStates,
+                    targetEnergy = energy
+                )
+                if (mix.isNotEmpty()) onPlayFromList(mix, 0)
+                showMoodMixSheet = false
+            },
+            onDismiss = { showMoodMixSheet = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MoodMixSheet(
+    moods: List<MoodEntity>,
+    onBuildMix: (Set<Long>, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var selectedMoodIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var targetEnergy by remember { mutableStateOf(60f) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Mood mix", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "Pick moods you assigned to your songs and tune the energy level.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                moods.forEach { mood ->
+                    val selected = mood.id in selectedMoodIds
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            selectedMoodIds = if (selected) selectedMoodIds - mood.id else selectedMoodIds + mood.id
+                        },
+                        label = { Text(mood.name) }
+                    )
+                }
+            }
+            Column {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Energy", style = MaterialTheme.typography.titleSmall)
+                    Text("${targetEnergy.toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                Slider(
+                    value = targetEnergy,
+                    onValueChange = { targetEnergy = it },
+                    valueRange = 0f..100f
+                )
+            }
+            Button(
+                onClick = { onBuildMix(selectedMoodIds, targetEnergy.toInt()) },
+                modifier = Modifier.fillMaxWidth().testTag("mood_mix_play_button")
+            ) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                Spacer(Modifier.size(6.dp))
+                Text("Start mood mix")
+            }
+        }
     }
 }
 

@@ -47,7 +47,13 @@ import com.example.core.designsystem.SonoraMonoFont
 @Composable
 fun SleepTimerSheet(
     sleepTimer: SleepTimerState,
-    onStartTimer: (minutes: Int, finishCurrentTrack: Boolean) -> Unit,
+    onStartTimer: (
+        minutes: Int,
+        finishCurrentTrack: Boolean,
+        finishCurrentAlbum: Boolean,
+        fadeOutEnabled: Boolean,
+        shakeToExtend: Boolean
+    ) -> Unit,
     onExtendTimer: () -> Unit,
     onCancelTimer: () -> Unit,
     onDismiss: () -> Unit
@@ -55,6 +61,12 @@ fun SleepTimerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var finishTrack by remember(sleepTimer.finishCurrentTrack) {
         mutableStateOf(sleepTimer.finishCurrentTrack)
+    }
+    var fadeOutEnabled by remember(sleepTimer.fadeOutEnabled) {
+        mutableStateOf(sleepTimer.fadeOutEnabled)
+    }
+    var shakeToExtend by remember(sleepTimer.shakeToExtend) {
+        mutableStateOf(sleepTimer.shakeToExtend)
     }
     val presets = listOf(5, 15, 30, 45, 60, 90)
 
@@ -68,7 +80,7 @@ fun SleepTimerSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -90,7 +102,9 @@ fun SleepTimerSheet(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = if (sleepTimer.waitingForTrackEnd) {
+                            text = if (sleepTimer.finishCurrentAlbum) {
+                                "Pausing at end of album"
+                            } else if (sleepTimer.waitingForTrackEnd) {
                                 stringResource(R.string.np_sleep_waiting)
                             } else {
                                 sleepTimer.formattedRemaining()
@@ -101,7 +115,7 @@ fun SleepTimerSheet(
                             ),
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        if (sleepTimer.totalDurationMs > 0L && !sleepTimer.waitingForTrackEnd) {
+                        if (sleepTimer.totalDurationMs > 0L && !sleepTimer.waitingForTrackEnd && !sleepTimer.finishCurrentAlbum) {
                             LinearProgressIndicator(
                                 progress = {
                                     (sleepTimer.remainingMs.toFloat() / sleepTimer.totalDurationMs.toFloat()).coerceIn(0f, 1f)
@@ -137,19 +151,49 @@ fun SleepTimerSheet(
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.np_sleep_finish_track), style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            stringResource(R.string.np_sleep_finish_track_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.np_sleep_finish_track), style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                stringResource(R.string.np_sleep_finish_track_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = finishTrack, onCheckedChange = { finishTrack = it })
                     }
-                    Switch(checked = finishTrack, onCheckedChange = { finishTrack = it })
+                    Row(
+                        modifier = Modifier.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Gentle fade-out", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Smoothly lowers volume before pausing.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = fadeOutEnabled, onCheckedChange = { fadeOutEnabled = it })
+                    }
+                    Row(
+                        modifier = Modifier.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Shake to extend (+5 min)", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Sensor only runs while the timer is active.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = shakeToExtend, onCheckedChange = { shakeToExtend = it })
+                    }
                 }
             }
 
@@ -160,13 +204,22 @@ fun SleepTimerSheet(
                 presets.forEach { mins ->
                     Button(
                         onClick = {
-                            onStartTimer(mins, finishTrack)
+                            onStartTimer(mins, finishTrack, false, fadeOutEnabled, shakeToExtend)
                             onDismiss()
                         },
                         modifier = Modifier.testTag("sleep_preset_$mins")
                     ) {
                         Text(stringResource(R.string.np_sleep_minutes_fmt, mins))
                     }
+                }
+                FilledTonalButton(
+                    onClick = {
+                        onStartTimer(0, false, true, fadeOutEnabled, shakeToExtend)
+                        onDismiss()
+                    },
+                    modifier = Modifier.testTag("sleep_preset_end_album")
+                ) {
+                    Text("End of album")
                 }
             }
         }

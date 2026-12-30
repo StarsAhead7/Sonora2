@@ -25,11 +25,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FormatListNumbered
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.SortByAlpha
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material3.Icon
@@ -63,11 +72,21 @@ private fun SortField.icon(): ImageVector = when (this) {
     SortField.TITLE -> Icons.Rounded.SortByAlpha
     SortField.ARTIST -> Icons.Rounded.Person
     SortField.ALBUM -> Icons.Rounded.Album
+    SortField.ALBUM_ARTIST -> Icons.Rounded.Person
     SortField.YEAR -> Icons.Rounded.CalendarMonth
     SortField.ARTIST_YEAR -> Icons.Rounded.Person
+    SortField.GENRE -> Icons.Rounded.Category
+    SortField.TRACK_NUMBER -> Icons.Rounded.FormatListNumbered
     SortField.DURATION -> Icons.Rounded.Timer
     SortField.DATE_ADDED -> Icons.Rounded.Schedule
     SortField.DATE_MODIFIED -> Icons.Rounded.Update
+    SortField.PLAY_COUNT -> Icons.Rounded.PlayArrow
+    SortField.LAST_PLAYED -> Icons.Rounded.History
+    SortField.RATING -> Icons.Rounded.Star
+    SortField.FILE_NAME -> Icons.Rounded.Description
+    SortField.FOLDER -> Icons.Rounded.Folder
+    SortField.FILE_SIZE -> Icons.Rounded.SdStorage
+    SortField.BITRATE -> Icons.Rounded.GraphicEq
     SortField.TRACK_COUNT -> Icons.Rounded.QueueMusic
     SortField.CUSTOM -> Icons.Rounded.DragIndicator
 }

@@ -8,20 +8,24 @@ data class SleepTimerState(
     val remainingMs: Long = 0L,
     val totalDurationMs: Long = 0L,
     val finishCurrentTrack: Boolean = false,
+    val finishCurrentAlbum: Boolean = false,
     val fadeOutSeconds: Int = 10,
+    val fadeOutEnabled: Boolean = true,
+    val shakeToExtend: Boolean = false,
     val waitingForTrackEnd: Boolean = false
 ) {
     /**
      * Smoothly ramps volume down from 1.0 to 0.0 during the final [fadeOutSeconds] seconds.
      */
     fun volumeMultiplier(): Float {
-        if (!isActive || waitingForTrackEnd || fadeOutSeconds <= 0) return 1f
+        if (!isActive || waitingForTrackEnd || !fadeOutEnabled || finishCurrentAlbum || fadeOutSeconds <= 0) return 1f
         val fadeWindowMs = fadeOutSeconds * 1000L
         if (remainingMs >= fadeWindowMs) return 1f
         return (remainingMs.toFloat() / fadeWindowMs.toFloat()).coerceIn(0f, 1f)
     }
 
     fun formattedRemaining(): String {
+        if (finishCurrentAlbum) return "End of album"
         val totalSec = ((remainingMs + 999L) / 1000L).coerceAtLeast(0L)
         val mins = totalSec / 60L
         val secs = totalSec % 60L
@@ -29,20 +33,30 @@ data class SleepTimerState(
     }
 
     companion object {
-        fun start(minutes: Int, finishCurrentTrack: Boolean, fadeOutSeconds: Int = 10): SleepTimerState {
-            val ms = minutes.coerceAtLeast(1) * 60_000L
+        fun start(
+            minutes: Int,
+            finishCurrentTrack: Boolean,
+            fadeOutSeconds: Int = 10,
+            finishCurrentAlbum: Boolean = false,
+            fadeOutEnabled: Boolean = true,
+            shakeToExtend: Boolean = false
+        ): SleepTimerState {
+            val ms = if (finishCurrentAlbum) 0L else minutes.coerceAtLeast(1) * 60_000L
             return SleepTimerState(
                 isActive = true,
                 remainingMs = ms,
                 totalDurationMs = ms,
                 finishCurrentTrack = finishCurrentTrack,
+                finishCurrentAlbum = finishCurrentAlbum,
                 fadeOutSeconds = fadeOutSeconds.coerceAtLeast(0),
-                waitingForTrackEnd = false
+                fadeOutEnabled = fadeOutEnabled,
+                shakeToExtend = shakeToExtend,
+                waitingForTrackEnd = finishCurrentAlbum
             )
         }
 
         fun tick(state: SleepTimerState, elapsedMs: Long): Pair<SleepTimerState, Boolean> {
-            if (!state.isActive || state.waitingForTrackEnd) return state to false
+            if (!state.isActive || state.waitingForTrackEnd || state.finishCurrentAlbum) return state to false
             val nextRemaining = (state.remainingMs - elapsedMs).coerceAtLeast(0L)
             if (nextRemaining == 0L) {
                 return if (state.finishCurrentTrack) {
@@ -60,6 +74,7 @@ data class SleepTimerState(
             return state.copy(
                 remainingMs = state.remainingMs + addMs,
                 totalDurationMs = maxOf(state.totalDurationMs, state.remainingMs + addMs),
+                finishCurrentAlbum = false,
                 waitingForTrackEnd = false
             )
         }

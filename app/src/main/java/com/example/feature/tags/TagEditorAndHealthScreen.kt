@@ -390,14 +390,14 @@ fun TagEditorAndHealthScreen(
                                             modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
                                         )
                                     }
-                                    val dupes = health.duplicateGroups.take(15)
+                                    val dupes = health.duplicateGroups.take(25)
                                     itemsIndexed(dupes) { idx, group ->
                                         Surface(
                                             color = cs.surfaceContainer,
                                             shape = segmentedCardShape(idx, dupes.size, 20.dp, 6.dp),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 Text(
                                                     "${group.size} copies: ${group.first().title}",
                                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -406,13 +406,32 @@ fun TagEditorAndHealthScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 group.forEach { g ->
-                                                    Text(
-                                                        g.filePath.ifBlank { g.displayName },
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = cs.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
+                                                    val mb = String.format(java.util.Locale.US, "%.1f MB", g.sizeBytes / (1024f * 1024f))
+                                                    val fmt = g.formatExtension.uppercase().ifBlank { "AUDIO" }
+                                                    val br = g.bitrateKbps?.let { "$it kbps" } ?: "—"
+                                                    val sr = g.sampleRateHz?.let { "${it / 1000} kHz" } ?: "—"
+                                                    val durSec = (g.durationMs / 1000L).coerceAtLeast(0L)
+                                                    val dur = "%d:%02d".format(durSec / 60L, durSec % 60L)
+                                                    Surface(
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = cs.surfaceContainerHigh,
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                                            Text(
+                                                                "$fmt · $br · $sr · $mb · $dur",
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                                color = cs.primary
+                                                            )
+                                                            Text(
+                                                                g.filePath.ifBlank { g.displayName },
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = cs.onSurfaceVariant,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }

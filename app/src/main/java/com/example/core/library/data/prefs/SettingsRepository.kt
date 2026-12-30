@@ -13,7 +13,9 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.designsystem.ThemeConfig
 import com.example.core.designsystem.ThemeMode
+import com.example.core.library.sorting.ListFabConfig
 import com.example.core.library.sorting.ListSortOption
+import com.example.core.library.sorting.NowPlayingInfoConfig
 import com.example.core.library.sorting.SongMetadataDisplayConfig
 import com.example.core.library.sorting.SortListKeys
 import com.example.core.library.tags.MultiValueConfig
@@ -255,6 +257,9 @@ data class SonoraSettings(
     val audioPreferences: AudioPreferences = AudioPreferences(),
     val companion: CompanionPreferences = CompanionPreferences(),
     val songMetadataDisplay: SongMetadataDisplayConfig = SongMetadataDisplayConfig.Default,
+    val nowPlayingInfoConfig: NowPlayingInfoConfig = NowPlayingInfoConfig.Default,
+    val listFabConfig: ListFabConfig = ListFabConfig.Default,
+    val customOrderUnlockedLists: Set<String> = emptySet(),
     val libraryViewMode: String = "list",
     val librarySortField: String = "title"
 ) {
@@ -262,8 +267,12 @@ data class SonoraSettings(
         val visible = visibleOrderedTabs()
         return visible.firstOrNull { it.id.equals(homeTabId, ignoreCase = true) } ?: visible.first()
     }
-    fun sortOptionFor(listKey: String): ListSortOption =
-        sortByList[listKey] ?: SortListKeys.defaultOptionFor(listKey)
+    fun sortOptionFor(listKey: String): ListSortOption {
+        val raw = sortByList[listKey] ?: SortListKeys.defaultOptionFor(listKey)
+        return SortListKeys.sanitizeOption(listKey, raw)
+    }
+
+    fun isCustomOrderUnlocked(listKey: String): Boolean = listKey in customOrderUnlockedLists
 
     fun visibleOrderedTabs(): List<NavTab> {
         val visible = tabOrder.filter { it.id in visibleTabs }
@@ -279,6 +288,9 @@ class SettingsRepository(private val context: Context) {
         val THEME_CONFIG_JSON = stringPreferencesKey("theme_config_json")
         val MULTI_VALUE_JSON = stringPreferencesKey("multi_value_config_json")
         val SONG_METADATA_CONFIG_JSON = stringPreferencesKey("song_metadata_config_json")
+        val NOW_PLAYING_INFO_JSON = stringPreferencesKey("now_playing_info_config_json")
+        val LIST_FAB_CONFIG_JSON = stringPreferencesKey("list_fab_config_json")
+        val CUSTOM_ORDER_UNLOCKED_LISTS = stringSetPreferencesKey("custom_order_unlocked_lists")
         val PER_OUTPUT_DSP_JSON = stringPreferencesKey("per_output_dsp_profiles_json")
         val LYRICS_FOLDER_URI = stringPreferencesKey("lyrics_folder_tree_uri")
         val BACKUP_FOLDER_URI = stringPreferencesKey("backup_folder_tree_uri")
@@ -394,6 +406,9 @@ class SettingsRepository(private val context: Context) {
             audioPreferences = readAudioPreferences(prefs),
             companion = readCompanionPreferences(prefs),
             songMetadataDisplay = SongMetadataDisplayConfig.fromJson(prefs[Keys.SONG_METADATA_CONFIG_JSON]),
+            nowPlayingInfoConfig = NowPlayingInfoConfig.fromJson(prefs[Keys.NOW_PLAYING_INFO_JSON]),
+            listFabConfig = ListFabConfig.fromJson(prefs[Keys.LIST_FAB_CONFIG_JSON]),
+            customOrderUnlockedLists = prefs[Keys.CUSTOM_ORDER_UNLOCKED_LISTS] ?: emptySet(),
             libraryViewMode = prefs[Keys.LIBRARY_VIEW_MODE] ?: "list",
             librarySortField = prefs[Keys.LIBRARY_SORT_FIELD] ?: "title"
         )
@@ -618,6 +633,25 @@ class SettingsRepository(private val context: Context) {
     suspend fun setSongMetadataDisplay(config: SongMetadataDisplayConfig) {
         context.sonoraDataStore.edit { prefs ->
             prefs[Keys.SONG_METADATA_CONFIG_JSON] = config.toJson()
+        }
+    }
+
+    suspend fun setNowPlayingInfoConfig(config: NowPlayingInfoConfig) {
+        context.sonoraDataStore.edit { prefs ->
+            prefs[Keys.NOW_PLAYING_INFO_JSON] = config.toJson()
+        }
+    }
+
+    suspend fun setListFabConfig(config: ListFabConfig) {
+        context.sonoraDataStore.edit { prefs ->
+            prefs[Keys.LIST_FAB_CONFIG_JSON] = config.toJson()
+        }
+    }
+
+    suspend fun setCustomOrderUnlocked(listKey: String, unlocked: Boolean) {
+        context.sonoraDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_ORDER_UNLOCKED_LISTS] ?: emptySet()
+            prefs[Keys.CUSTOM_ORDER_UNLOCKED_LISTS] = if (unlocked) current + listKey else current - listKey
         }
     }
 

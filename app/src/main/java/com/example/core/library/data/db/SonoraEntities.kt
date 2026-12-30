@@ -186,7 +186,8 @@ data class NoteEntity(
     val targetKey: String,
     val body: String,
     val timestampMs: Long? = null,
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val photoUri: String? = null
 )
 
 @Entity(tableName = "scan_reports")

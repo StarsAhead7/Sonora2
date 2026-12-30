@@ -107,7 +107,11 @@ fun SettingsScreen(
     onUpdateAudioPreferences: ((AudioPreferences) -> AudioPreferences) -> Unit = {},
     onSetPreferLrcOverEmbedded: (Boolean) -> Unit = {},
     onSetPreferSyncedLyrics: (Boolean) -> Unit = {},
-    onReplayTour: () -> Unit = {}
+    onReplayTour: () -> Unit = {},
+    onUpdateNowPlayingInfoConfig: (com.example.core.library.sorting.NowPlayingInfoConfig) -> Unit = {},
+    onUpdateListFabConfig: (com.example.core.library.sorting.ListFabConfig) -> Unit = {},
+    onOpenStatsBackup: () -> Unit = {},
+    onOpenDuplicates: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -117,6 +121,8 @@ fun SettingsScreen(
     var showFontsSheet by remember { mutableStateOf(false) }
     var showShapesSheet by remember { mutableStateOf(false) }
     var showNowPlayingSheet by remember { mutableStateOf(false) }
+    var showNowPlayingInfoSheet by remember { mutableStateOf(false) }
+    var showListFabSheet by remember { mutableStateOf(false) }
     var showAmbientSheet by remember { mutableStateOf(false) }
     var showProgressBarsSheet by remember { mutableStateOf(false) }
     var showGesturesSheet by remember { mutableStateOf(false) }
@@ -173,7 +179,7 @@ fun SettingsScreen(
                     val tc = settings.themeConfig
                     SettingsSection(title = "Appearance") {
                         Surface(
-                            shape = segmentedCardShape(0, 9, outerCorner = 24.dp, innerCorner = 8.dp),
+                            shape = segmentedCardShape(0, 11, outerCorner = 24.dp, innerCorner = 8.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -201,7 +207,7 @@ fun SettingsScreen(
                             subtitle = "${tc.glass.style.label} • ${tc.glass.radiusDp.toInt()}dp radius",
                             icon = Icons.Rounded.BlurOn,
                             index = 1,
-                            count = 9,
+                            count = 11,
                             onClick = { showGlassSheet = true },
                             testTag = "settings_glass_row"
                         )
@@ -210,7 +216,7 @@ fun SettingsScreen(
                             subtitle = "${tc.paletteChoice.label} • ${tc.backgroundStyle.label} • ${tc.trackTransition.label}",
                             icon = Icons.Rounded.Palette,
                             index = 2,
-                            count = 9,
+                            count = 11,
                             onClick = { showColorsSheet = true },
                             testTag = "settings_colors_row"
                         )
@@ -219,7 +225,7 @@ fun SettingsScreen(
                             subtitle = "${tc.fontPreset.label} + Cairo Arabic",
                             icon = Icons.Rounded.FontDownload,
                             index = 3,
-                            count = 9,
+                            count = 11,
                             onClick = { showFontsSheet = true },
                             testTag = "settings_fonts_row"
                         )
@@ -228,7 +234,7 @@ fun SettingsScreen(
                             subtitle = "${tc.shapes.preset.label} • 24 shapes · 10 mixed presets",
                             icon = Icons.Rounded.AutoAwesome,
                             index = 4,
-                            count = 9,
+                            count = 11,
                             onClick = { showShapesSheet = true },
                             testTag = "settings_shapes_row"
                         )
@@ -237,16 +243,34 @@ fun SettingsScreen(
                             subtitle = tc.nowPlayingDesign.label,
                             icon = Icons.Rounded.PlayCircle,
                             index = 5,
-                            count = 9,
+                            count = 11,
                             onClick = { showNowPlayingSheet = true },
                             testTag = "settings_np_design_row"
+                        )
+                        SettingsActionRow(
+                            title = "Information on Now Playing",
+                            subtitle = "${settings.nowPlayingInfoConfig.rows.count { it.visible }} fields • ${settings.nowPlayingInfoConfig.alignment.label} • ${settings.nowPlayingInfoConfig.ratingStyle.label}",
+                            icon = Icons.Rounded.Info,
+                            index = 6,
+                            count = 11,
+                            onClick = { showNowPlayingInfoSheet = true },
+                            testTag = "settings_np_info_row"
+                        )
+                        SettingsActionRow(
+                            title = "List action button (FAB)",
+                            subtitle = if (settings.listFabConfig.visible) "${settings.listFabConfig.defaultAction.label} • ${settings.listFabConfig.side.label}" else "Hidden",
+                            icon = Icons.Rounded.TouchApp,
+                            index = 7,
+                            count = 11,
+                            onClick = { showListFabSheet = true },
+                            testTag = "settings_list_fab_row"
                         )
                         SettingsActionRow(
                             title = "Progress bar styles (${com.example.core.designsystem.ProgressBarStyleId.entries.size})",
                             subtitle = "${tc.progressBarStyle.label} • Applies to all Now Playing designs",
                             icon = Icons.Rounded.LinearScale,
-                            index = 6,
-                            count = 9,
+                            index = 8,
+                            count = 11,
                             onClick = { showProgressBarsSheet = true },
                             testTag = "settings_progress_bars_row"
                         )
@@ -254,8 +278,8 @@ fun SettingsScreen(
                             title = "Gestures",
                             subtitle = "Tap: ${tc.gestures.singleTap.label} • Double: ${tc.gestures.doubleTap.label}",
                             icon = Icons.Rounded.TouchApp,
-                            index = 7,
-                            count = 9,
+                            index = 9,
+                            count = 11,
                             onClick = { showGesturesSheet = true },
                             testTag = "settings_gestures_row"
                         )
@@ -265,8 +289,8 @@ fun SettingsScreen(
                                 "${tc.ambientEffect.label} • ${(tc.ambientDensity * 100).toInt()}% density • ${"%.1f".format(tc.ambientSpeed)}×"
                             } else "Off • Tap to preview & enable",
                             icon = Icons.Rounded.AutoAwesome,
-                            index = 8,
-                            count = 9,
+                            index = 10,
+                            count = 11,
                             onClick = { showAmbientSheet = true },
                             testTag = "settings_ambient_effects_row"
                         )
@@ -573,6 +597,28 @@ fun SettingsScreen(
 
                 // About
                 item(key = "sec_about") {
+                    SettingsSection(title = "Insights & Tools") {
+                        SettingsActionRow(
+                            title = "Listening stats & backup",
+                            subtitle = "Recap cards, heatmaps, and full JSON export/restore",
+                            icon = Icons.Rounded.Backup,
+                            index = 0,
+                            count = 2,
+                            onClick = onOpenStatsBackup,
+                            testTag = "settings_stats_backup_row"
+                        )
+                        SettingsActionRow(
+                            title = "Library health & duplicates",
+                            subtitle = "Compare duplicate copies side-by-side safely",
+                            icon = Icons.Rounded.Tune,
+                            index = 1,
+                            count = 2,
+                            onClick = onOpenDuplicates,
+                            testTag = "settings_duplicates_row"
+                        )
+                    }
+                }
+                item(key = "sec_about_info") {
                     SettingsSection(title = "About") {
                         SettingsActionRow(
                             title = "Replay app tour",
@@ -670,6 +716,20 @@ fun SettingsScreen(
             config = settings.songMetadataDisplay,
             onUpdateConfig = onUpdateSongMetadataDisplay,
             onDismiss = { showSongMetadataSheet = false }
+        )
+    }
+    if (showNowPlayingInfoSheet) {
+        NowPlayingInfoSettingsSheet(
+            config = settings.nowPlayingInfoConfig,
+            onUpdateConfig = onUpdateNowPlayingInfoConfig,
+            onDismiss = { showNowPlayingInfoSheet = false }
+        )
+    }
+    if (showListFabSheet) {
+        ListFabSettingsSheet(
+            config = settings.listFabConfig,
+            onUpdateConfig = onUpdateListFabConfig,
+            onDismiss = { showListFabSheet = false }
         )
     }
 }

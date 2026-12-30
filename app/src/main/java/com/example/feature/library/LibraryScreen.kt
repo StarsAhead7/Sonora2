@@ -106,16 +106,30 @@ import com.example.core.library.sorting.SortListKeys
 import com.example.core.library.sorting.subtitleLine
 import com.example.core.library.tags.ArtistIndex
 import com.example.core.library.tags.MultiValueSplitter
+import androidx.compose.runtime.rememberCoroutineScope
+import com.example.core.library.sorting.FabSide
+import com.example.core.library.sorting.ListFabAction
+import com.example.core.library.sorting.LocalListFabConfig
+import com.example.core.library.sorting.LocalPersonalStatesByFp
 import com.example.core.ui.AddToPlaylistSheet
 import com.example.core.ui.ConfirmRemoveSongsDialog
+import com.example.core.ui.InlineListSearchBar
+import com.example.core.ui.ListResumeChip
 import com.example.core.ui.SonoraArtwork
+import com.example.core.ui.SonoraBatchRateDialog
 import com.example.core.ui.SonoraEmptyState
 import com.example.core.ui.SonoraFastScroller
+import com.example.core.ui.SonoraListFab
 import com.example.core.ui.SonoraSelectionActionBar
+import com.example.core.ui.SonoraSelectionInfoDialog
 import com.example.core.ui.SonoraSortPill
 import com.example.core.ui.SonoraTrackRow
 import com.example.core.ui.formatDuration
+import com.example.core.ui.pickWeightedSurpriseIndex
+import com.example.core.ui.rememberFabVisibleOnScroll
+import com.example.core.ui.rememberMediaStoreDeleteRequester
 import com.example.core.ui.shareTracks
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import com.example.ui.SonoraViewModel
@@ -186,6 +200,9 @@ fun LibraryScreen(
         }
     }
     var activeDetail by remember { mutableStateOf<LibraryDetail?>(null) }
+    val scope = rememberCoroutineScope()
+    val fabConfig = LocalListFabConfig.current
+    val personalStatesByFp = LocalPersonalStatesByFp.current
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var playlistToRename by remember { mutableStateOf<PlaylistSummary?>(null) }
     var playlistToDelete by remember { mutableStateOf<PlaylistSummary?>(null) }
@@ -193,15 +210,32 @@ fun LibraryScreen(
     var selectedGroupKeys by remember(activeTab) { mutableStateOf<Set<String>>(emptySet()) }
     var showAddToPlaylistSheet by remember { mutableStateOf(false) }
     var showConfirmUnlike by remember { mutableStateOf(false) }
+    var showBatchRateDialog by remember { mutableStateOf(false) }
+    var showSelectionInfoDialog by remember { mutableStateOf(false) }
+    var showMergePlaylistsDialog by remember { mutableStateOf(false) }
+    var inlineSearchOpen by remember(activeTab) { mutableStateOf(false) }
+    var inlineSearchQuery by remember(activeTab) { mutableStateOf("") }
+    val deleteRequester = rememberMediaStoreDeleteRequester { deleted, _ ->
+        if (deleted) {
+            selectedTrackIds = emptySet()
+            selectedGroupKeys = emptySet()
+            viewModel.triggerScan()
+        }
+    }
     val isGroupTab = activeTab == NavTab.ALBUMS ||
         activeTab == NavTab.ARTISTS ||
         activeTab == NavTab.GENRES ||
         activeTab == NavTab.FOLDERS ||
         activeTab == NavTab.PLAYLISTS
     val isSelectionMode = if (isGroupTab) selectedGroupKeys.isNotEmpty() else selectedTrackIds.isNotEmpty()
-    BackHandler(enabled = isSelectionMode) {
-        selectedTrackIds = emptySet()
-        selectedGroupKeys = emptySet()
+    BackHandler(enabled = isSelectionMode || inlineSearchOpen) {
+        if (isSelectionMode) {
+            selectedTrackIds = emptySet()
+            selectedGroupKeys = emptySet()
+        } else {
+            inlineSearchOpen = false
+            inlineSearchQuery = ""
+        }
     }
 
     val sortListKey = when (activeTab) {
@@ -215,12 +249,27 @@ fun LibraryScreen(
         NavTab.HOME -> SortListKeys.SONGS
     }
     val currentSort = settings.sortOptionFor(sortListKey)
+    val listMemory by remember(sortListKey) {
+        viewModel.observeListMemory(sortListKey)
+    }.collectAsStateWithLifecycle(initialValue = null)
 
-    val sortedTracks = remember(tracks, currentSort, activeTab) {
-        if (activeTab == NavTab.SONGS) SonoraSorter.sortTracks(tracks, currentSort) else emptyList()
+    val sortedTracks = remember(tracks, currentSort, activeTab, personalStatesByFp, inlineSearchQuery) {
+        if (activeTab == NavTab.SONGS) {
+            val base = SonoraSorter.sortTracks(tracks, currentSort, personalStatesByFp)
+            val q = inlineSearchQuery.trim().lowercase()
+            if (q.isEmpty()) base else base.filter {
+                it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) || it.album.lowercase().contains(q)
+            }
+        } else emptyList()
     }
-    val sortedLiked = remember(likedTracks, currentSort, activeTab) {
-        if (activeTab == NavTab.LIKED) SonoraSorter.sortTracks(likedTracks, currentSort) else emptyList()
+    val sortedLiked = remember(likedTracks, currentSort, activeTab, personalStatesByFp, inlineSearchQuery) {
+        if (activeTab == NavTab.LIKED) {
+            val base = SonoraSorter.sortTracks(likedTracks, currentSort, personalStatesByFp)
+            val q = inlineSearchQuery.trim().lowercase()
+            if (q.isEmpty()) base else base.filter {
+                it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) || it.album.lowercase().contains(q)
+            }
+        } else emptyList()
     }
     val sortedAlbums = remember(albums, currentSort, activeTab) {
         if (activeTab == NavTab.ALBUMS) SonoraSorter.sortAlbums(albums, currentSort) else emptyList()
@@ -452,9 +501,15 @@ fun LibraryScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "$itemCount items",
+                            text = when (activeTab) {
+                                NavTab.SONGS -> "${sortedTracks.size} songs • ${formatDuration(sortedTracks.sumOf { it.durationMs })}"
+                                NavTab.LIKED -> "${sortedLiked.size} songs • ${formatDuration(sortedLiked.sumOf { it.durationMs })}"
+                                else -> "$itemCount items"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
-                            color = playlistSubtitleInk
+                            color = playlistSubtitleInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     SonoraSortPill(
@@ -462,6 +517,34 @@ fun LibraryScreen(
                         currentOption = currentSort,
                         onSelectOption = { onSetSort(sortListKey, it) }
                     )
+                }
+            }
+            if ((activeTab == NavTab.SONGS || activeTab == NavTab.LIKED) && inlineSearchOpen) {
+                InlineListSearchBar(
+                    query = inlineSearchQuery,
+                    onQueryChange = { inlineSearchQuery = it },
+                    onClose = {
+                        inlineSearchOpen = false
+                        inlineSearchQuery = ""
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
+            if ((activeTab == NavTab.SONGS || activeTab == NavTab.LIKED)) {
+                listMemory?.let { mem ->
+                    val memTrack = trackByFp[mem.songFingerprint]
+                    val activeList = if (activeTab == NavTab.LIKED) sortedLiked else sortedTracks
+                    if (memTrack != null && activeList.any { it.fingerprint == mem.songFingerprint }) {
+                        ListResumeChip(
+                            memory = mem,
+                            trackTitle = memTrack.title,
+                            onResume = {
+                                val idx = activeList.indexOfFirst { it.fingerprint == mem.songFingerprint }
+                                if (idx >= 0) viewModel.playFromList(activeList, idx, contextKey = sortListKey, startPositionMs = mem.positionMs)
+                            },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
 
@@ -511,7 +594,7 @@ fun LibraryScreen(
                                             if (isSelectionMode) {
                                                 selectedTrackIds = if (selected) selectedTrackIds - track.id else selectedTrackIds + track.id
                                             } else {
-                                                onPlayFromList(sortedTracks, idx)
+                                                viewModel.playFromList(sortedTracks, idx, contextKey = SortListKeys.SONGS)
                                             }
                                         },
                                         onLongClick = {
@@ -545,7 +628,7 @@ fun LibraryScreen(
                                             if (isSelectionMode) {
                                                 selectedTrackIds = if (selected) selectedTrackIds - track.id else selectedTrackIds + track.id
                                             } else {
-                                                onPlayFromList(sortedLiked, idx)
+                                                viewModel.playFromList(sortedLiked, idx, contextKey = SortListKeys.LIKED)
                                             }
                                         },
                                         onLongClick = {
@@ -1169,6 +1252,58 @@ fun LibraryScreen(
             selectedTrackIds = emptySet()
             selectedGroupKeys = emptySet()
         }
+        val fabVisibleByScroll = rememberFabVisibleOnScroll(listState, fabConfig)
+        if (!isSelectionMode && (activeTab == NavTab.SONGS || activeTab == NavTab.LIKED) && selectableList.isNotEmpty()) {
+            SonoraListFab(
+                visibleByScroll = fabVisibleByScroll,
+                config = fabConfig,
+                availableActions = buildSet {
+                    add(ListFabAction.PLAY_ALL)
+                    add(ListFabAction.SHUFFLE_ALL)
+                    add(ListFabAction.SURPRISE_ME)
+                    add(ListFabAction.GO_TO_CURRENT)
+                    if (listMemory != null) add(ListFabAction.RESUME_LIST)
+                    if (activeTab == NavTab.SONGS) add(ListFabAction.PLAY_FAVORITES)
+                    add(ListFabAction.SEARCH_IN_LIST)
+                    add(ListFabAction.SCROLL_TOP)
+                    add(ListFabAction.SCROLL_BOTTOM)
+                },
+                onAction = { action ->
+                    when (action) {
+                        ListFabAction.PLAY_ALL -> viewModel.playFromList(selectableList, 0, contextKey = sortListKey)
+                        ListFabAction.SHUFFLE_ALL -> viewModel.playFromList(selectableList.shuffled(), 0, contextKey = sortListKey)
+                        ListFabAction.SURPRISE_ME -> {
+                            val idx = pickWeightedSurpriseIndex(selectableList, personalStatesByFp)
+                            if (idx >= 0) viewModel.playFromList(selectableList, idx, contextKey = sortListKey)
+                        }
+                        ListFabAction.GO_TO_CURRENT -> {
+                            val idx = selectableList.indexOfFirst { it.id == currentTrackId }
+                            if (idx >= 0) scope.launch { listState.animateScrollToItem(idx) }
+                        }
+                        ListFabAction.RESUME_LIST -> {
+                            val mem = listMemory
+                            if (mem != null) {
+                                val idx = selectableList.indexOfFirst { it.fingerprint == mem.songFingerprint }
+                                if (idx >= 0) viewModel.playFromList(selectableList, idx, contextKey = sortListKey, startPositionMs = mem.positionMs)
+                            }
+                        }
+                        ListFabAction.PLAY_FAVORITES -> {
+                            val favs = selectableList.filter { it.fingerprint in favoriteFps }
+                            if (favs.isNotEmpty()) viewModel.playFromList(favs, 0, contextKey = SortListKeys.LIKED)
+                        }
+                        ListFabAction.SEARCH_IN_LIST -> inlineSearchOpen = !inlineSearchOpen
+                        ListFabAction.SCROLL_TOP -> scope.launch { listState.animateScrollToItem(0) }
+                        ListFabAction.SCROLL_BOTTOM -> scope.launch { listState.animateScrollToItem(selectableList.lastIndex) }
+                        else -> Unit
+                    }
+                },
+                modifier = Modifier
+                    .align(if (fabConfig.side == FabSide.END) Alignment.BottomEnd else Alignment.BottomStart)
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = bottomPadding + 8.dp)
+            )
+        }
+
         val allFavSelected = selectedTracks.isNotEmpty() && selectedTracks.all { it.fingerprint in favoriteFps }
         SonoraSelectionActionBar(
             selectedCount = selectedUiCount,
@@ -1189,7 +1324,7 @@ fun LibraryScreen(
             },
             onPlayNow = {
                 if (selectedTracks.isNotEmpty()) {
-                    onPlayFromList(selectedTracks, 0)
+                    viewModel.playFromList(selectedTracks, 0, contextKey = sortListKey)
                     clearSelection()
                 }
             },
@@ -1233,9 +1368,110 @@ fun LibraryScreen(
                 else -> null
             },
             removeLabel = if (activeTab == NavTab.PLAYLISTS) "Delete" else "Unlike",
+            onInvertSelection = {
+                when (activeTab) {
+                    NavTab.ALBUMS -> {
+                        val all = sortedAlbums.mapTo(HashSet()) { "alb:${it.albumId ?: -1L}:${it.album.trim().lowercase()}" }
+                        selectedGroupKeys = all - selectedGroupKeys
+                    }
+                    NavTab.ARTISTS -> {
+                        val all = sortedArtists.mapTo(HashSet()) { a ->
+                            val clean = a.name.takeIf { it.isNotBlank() && !it.all(Char::isDigit) } ?: "Unknown artist"
+                            "art:${clean.lowercase()}"
+                        }
+                        selectedGroupKeys = all - selectedGroupKeys
+                    }
+                    NavTab.GENRES -> {
+                        val all = sortedGenres.mapTo(HashSet()) { "gen:${it.name.trim().lowercase()}" }
+                        selectedGroupKeys = all - selectedGroupKeys
+                    }
+                    NavTab.FOLDERS -> {
+                        val all = sortedFolders.mapTo(HashSet()) { "fld:${it.folderPath.trim().lowercase()}" }
+                        selectedGroupKeys = all - selectedGroupKeys
+                    }
+                    NavTab.PLAYLISTS -> {
+                        val all = sortedPlaylists.mapTo(HashSet()) { "pl:${it.id}" }
+                        selectedGroupKeys = all - selectedGroupKeys
+                    }
+                    else -> {
+                        val all = selectableList.mapTo(HashSet()) { it.id }
+                        selectedTrackIds = all - selectedTrackIds
+                    }
+                }
+            },
+            onRateSelected = if (selectedTracks.isNotEmpty()) { { showBatchRateDialog = true } } else null,
+            onMergePlaylists = if (activeTab == NavTab.PLAYLISTS && selectedGroupKeys.size >= 2) {
+                { showMergePlaylistsDialog = true }
+            } else null,
+            onShowInfo = if (selectedTracks.isNotEmpty()) { { showSelectionInfoDialog = true } } else null,
+            onDeleteFromDevice = if (!isGroupTab && selectedTracks.isNotEmpty()) {
+                { deleteRequester(selectedTracks) }
+            } else null,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = (bottomPadding - 8.dp).coerceAtLeast(16.dp))
+        )
+    }
+
+    if (showBatchRateDialog) {
+        val chosen = (if (activeTab == NavTab.LIKED) sortedLiked else sortedTracks).filter { it.id in selectedTrackIds }
+        val fallback = if (chosen.isNotEmpty()) chosen else tracks.filter { it.id in selectedTrackIds }
+        if (fallback.isNotEmpty()) {
+            SonoraBatchRateDialog(
+                songCount = fallback.size,
+                onApplyHalfStars = { hs ->
+                    viewModel.setRatingHalfStarsBatch(fallback.map { it.fingerprint }, hs)
+                    selectedTrackIds = emptySet()
+                    selectedGroupKeys = emptySet()
+                },
+                onDismiss = { showBatchRateDialog = false }
+            )
+        } else showBatchRateDialog = false
+    }
+
+    if (showSelectionInfoDialog) {
+        val chosen = (if (activeTab == NavTab.LIKED) sortedLiked else sortedTracks).filter { it.id in selectedTrackIds }
+        SonoraSelectionInfoDialog(
+            tracks = chosen,
+            onDismiss = { showSelectionInfoDialog = false }
+        )
+    }
+
+    if (showMergePlaylistsDialog) {
+        var mergedName by remember { mutableStateOf("Merged Playlist") }
+        AlertDialog(
+            onDismissRequest = { showMergePlaylistsDialog = false },
+            title = { Text("Merge ${selectedGroupKeys.size} playlists") },
+            text = {
+                OutlinedTextField(
+                    value = mergedName,
+                    onValueChange = { mergedName = it },
+                    label = { Text("New playlist name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = mergedName.isNotBlank(),
+                    onClick = {
+                        val refsByPl = allPlaylistRefs.groupBy { it.playlistId }
+                        val mergedTracks = buildList {
+                            for (pl in sortedPlaylists) {
+                                if ("pl:${pl.id}" !in selectedGroupKeys) continue
+                                if (pl.isSmart) addAll(resolvedSmartTracks[pl.id].orEmpty())
+                                else addAll(refsByPl[pl.id].orEmpty().sortedBy { it.position }.mapNotNull { trackByFp[it.fingerprint] })
+                            }
+                        }
+                        viewModel.mergePlaylistsIntoNew(mergedName, mergedTracks)
+                        showMergePlaylistsDialog = false
+                        selectedGroupKeys = emptySet()
+                    }
+                ) { Text("Merge") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMergePlaylistsDialog = false }) { Text("Cancel") }
+            }
         )
     }
 

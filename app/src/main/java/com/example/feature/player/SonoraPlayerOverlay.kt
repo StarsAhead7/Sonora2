@@ -11,12 +11,14 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.AnchoredDraggableState
 import androidx.compose.foundation.gestures.DraggableAnchors
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.anchoredDraggable
 import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -55,12 +57,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -179,7 +184,24 @@ fun SonoraPlayerOverlay(
     positionMsProvider: (() -> Long)? = null,
     durationMsProvider: (() -> Long)? = null,
     onScrollingChanged: (Boolean) -> Unit = {},
-    onFullScreenVisibilityChanged: (Boolean) -> Unit = {}
+    onFullScreenVisibilityChanged: (Boolean) -> Unit = {},
+    onRestartTrack: () -> Unit = { onSeekTo(0L) },
+    trackAlbumArtist: String = "",
+    trackNumber: Int? = null,
+    trackDiscNumber: Int? = null,
+    trackPersonalState: com.example.core.library.data.db.TrackPersonalStateEntity? = null,
+    onRemoveDuplicatesQueue: () -> Unit = {},
+    onClearPlayedQueue: () -> Unit = {},
+    onClearUpcomingQueue: () -> Unit = {},
+    onReshuffleUpcomingQueue: () -> Unit = {},
+    onLoadSimilarSuggestions: (suspend () -> List<com.example.core.audio.playback.SimilarTrackRecommendation>)? = null,
+    onAddSimilarTracks: (List<com.example.core.library.data.db.TrackEntity>, Boolean) -> Unit = { _, _ -> },
+    savedAbLoops: List<com.example.core.library.data.db.SavedAbLoopEntity> = emptyList(),
+    onSaveAbLoop: (String, Long, Long, Float) -> Unit = { _, _, _, _ -> },
+    onApplyAbLoop: (com.example.core.library.data.db.SavedAbLoopEntity) -> Unit = {},
+    onDeleteAbLoop: (Long) -> Unit = {},
+    onSetTrimPoints: (Long, Long) -> Unit = { _, _ -> },
+    onAddNoteWithPhoto: (String, Long?, String?) -> Unit = { b, ts, _ -> onAddNote(b, ts) }
 ) {
     SideEffect {
         com.example.core.debug.SonoraTransitionProbe.recordRecomposition("SonoraPlayerOverlay")
@@ -195,6 +217,7 @@ fun SonoraPlayerOverlay(
     }
 
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val tokens = SonoraTheme.tokens
@@ -241,19 +264,26 @@ fun SonoraPlayerOverlay(
     // Neighbor cover preloading is handled once in SonoraPlayerController after the transition settles.
 
     val decay = rememberSplineBasedDecay<Float>()
+    val currentDensity by rememberUpdatedState(density)
+    val sheetDragInteractionSource = remember { MutableInteractionSource() }
+    val isSheetDragging by sheetDragInteractionSource.collectIsDraggedAsState()
     val draggableState = remember {
-        AnchoredDraggableState(
+        lateinit var state: AnchoredDraggableState<PlayerSheetValue>
+        state = AnchoredDraggableState(
             initialValue = PlayerSheetValue.COLLAPSED,
-            positionalThreshold = { dist: Float -> dist * 0.28f },
-            velocityThreshold = { with(density) { 125.dp.toPx() } },
-            // Requested spring both ways: dampingRatio = 0.75, stiffness = 380.
+            // Opening requires ~12% drag; closing requires ~28% drag.
+            positionalThreshold = { dist: Float ->
+                if (state.currentValue == PlayerSheetValue.COLLAPSED) dist * 0.12f else dist * 0.28f
+            },
+            velocityThreshold = { with(currentDensity) { 100.dp.toPx() } },
             snapAnimationSpec = spring(
-                dampingRatio = 0.75f,
+                dampingRatio = 0.78f,
                 stiffness = 380f,
                 visibilityThreshold = 0.5f
             ),
             decayAnimationSpec = decay
         )
+        state
     }
     val miniBounce = remember { Animatable(1f) }
     var wasExpanded by remember { mutableStateOf(false) }
@@ -398,11 +428,28 @@ fun SonoraPlayerOverlay(
 
         LaunchedEffect(miniTopPx) {
             draggableState.updateAnchors(
-                DraggableAnchors {
+                newAnchors = DraggableAnchors {
                     PlayerSheetValue.COLLAPSED at miniTopPx
                     PlayerSheetValue.EXPANDED at 0f
-                }
+                },
+                newTarget = draggableState.currentValue
             )
+        }
+
+        // Safety settle: if no finger is down, no animation is running, and the offset rests
+        // between anchors (e.g., after an interrupted drag or resize), settle to nearest anchor.
+        LaunchedEffect(isSheetDragging, draggableState.isAnimationRunning, miniTopPx) {
+            if (!isSheetDragging && !draggableState.isAnimationRunning) {
+                val off = draggableState.offset
+                if (!off.isNaN() && off > 2f && off < miniTopPx - 2f) {
+                    val target = if (off < miniTopPx * 0.5f) {
+                        PlayerSheetValue.EXPANDED
+                    } else {
+                        PlayerSheetValue.COLLAPSED
+                    }
+                    draggableState.animateTo(target)
+                }
+            }
         }
 
         // Unclamped raw progress allows spring overshoot (dampingRatio 0.75) to breathe past 0/1.
@@ -441,9 +488,11 @@ fun SonoraPlayerOverlay(
                     draggableState.targetValue == PlayerSheetValue.COLLAPSED
             }
         }
-        val isFullScreenVisible by remember {
+        val isFullScreenVisible by remember(miniTopPx) {
             derivedStateOf {
-                progressProvider() > 0.001f ||
+                val off = draggableState.offset
+                val movedFromCollapsed = !off.isNaN() && (miniTopPx - off) > 2f
+                movedFromCollapsed ||
                     draggableState.currentValue == PlayerSheetValue.EXPANDED ||
                     draggableState.targetValue == PlayerSheetValue.EXPANDED
             }
@@ -505,7 +554,8 @@ fun SonoraPlayerOverlay(
                 .anchoredDraggable(
                     state = draggableState,
                     orientation = Orientation.Vertical,
-                    enabled = progressProvider() > 0.02f || draggableState.targetValue == PlayerSheetValue.EXPANDED
+                    enabled = true,
+                    interactionSource = sheetDragInteractionSource
                 )
         ) {
             // Animated background extends 80dp below screen to cover spring bounce overshoot.
@@ -532,7 +582,8 @@ fun SonoraPlayerOverlay(
             val callbacks = remember(
                 onTogglePlayPause, onNext, onPrevious, onSeekTo,
                 onCycleShuffle, onCycleRepeat, onToggleFavorite,
-                onOpenLyrics, onOpenArtist, onOpenAlbum
+                onOpenLyrics, onOpenArtist, onOpenAlbum, onOpenGenre,
+                onSetRating, onRestartTrack
             ) {
                 NowPlayingCallbacks(
                     onCollapse = collapse,
@@ -551,7 +602,13 @@ fun SonoraPlayerOverlay(
                     onOpenSongInfo = { showSongInfoSheet = true },
                     onOpenDesignPicker = { showDesignPickerSheet = true },
                     onOpenArtist = { artist -> collapse(); onOpenArtist(artist) },
-                    onOpenAlbum = { album -> collapse(); onOpenAlbum(album) }
+                    onOpenAlbum = { album -> collapse(); onOpenAlbum(album) },
+                    onRestartTrack = {
+                        onRestartTrack()
+                        gestureFeedback = "Restarted"
+                    },
+                    onOpenGenre = { g -> collapse(); onOpenGenre(g) },
+                    onSetRatingHalfStars = { half -> onSetRating(half / 2f) }
                 )
             }
 
@@ -581,6 +638,11 @@ fun SonoraPlayerOverlay(
                     flipMode = coverFlipMode,
                     lyricSnippet = lyricSnippet,
                     genre = trackGenre,
+                    composer = trackComposer,
+                    albumArtist = trackAlbumArtist,
+                    trackNumber = trackNumber,
+                    discNumber = trackDiscNumber,
+                    personalState = trackPersonalState,
                     heartBurstCounter = heartBurstCounter,
                     rippleCounter = rippleCounter,
                     queue = playback.queue,
@@ -605,6 +667,11 @@ fun SonoraPlayerOverlay(
                 stageContext.flipMode = coverFlipMode
                 stageContext.lyricSnippet = lyricSnippet
                 stageContext.genre = trackGenre
+                stageContext.composer = trackComposer
+                stageContext.albumArtist = trackAlbumArtist
+                stageContext.trackNumber = trackNumber
+                stageContext.discNumber = trackDiscNumber
+                stageContext.personalState = trackPersonalState
                 stageContext.heartBurstCounter = heartBurstCounter
                 stageContext.rippleCounter = rippleCounter
                 stageContext.queue = playback.queue
@@ -660,11 +727,10 @@ fun SonoraPlayerOverlay(
                 .anchoredDraggable(
                     state = draggableState,
                     orientation = Orientation.Vertical,
-                    enabled = miniInteractive
+                    enabled = true,
+                    interactionSource = sheetDragInteractionSource
                 )
-                .then(
-                    if (miniInteractive) Modifier.clickable(onClick = expand) else Modifier
-                )
+                .clickable(enabled = miniInteractive, onClick = expand)
                 .testTag("mini_player_bar")
         ) {
             Row(
@@ -709,25 +775,32 @@ fun SonoraPlayerOverlay(
                     )
                 }
                 val miniPlayInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    shape = CircleShape,
-                    color = cs.primary,
-                    enabled = miniInteractive,
-                    onClick = onTogglePlayPause,
-                    interactionSource = miniPlayInteraction,
+                Box(
                     modifier = Modifier
                         .size(48.dp)
                         .squishyPress(miniPlayInteraction)
-                        .testTag("mini_play_pause_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (playback.playWhenReady) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (playback.playWhenReady) "Pause" else "Play",
-                            tint = cs.onPrimary,
-                            modifier = Modifier.size(26.dp)
+                        .clip(CircleShape)
+                        .background(cs.primary)
+                        .combinedClickable(
+                            enabled = miniInteractive,
+                            interactionSource = miniPlayInteraction,
+                            indication = androidx.compose.material3.ripple(bounded = true),
+                            onClick = onTogglePlayPause,
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onRestartTrack()
+                                gestureFeedback = "Restarted"
+                            }
                         )
-                    }
+                        .testTag("mini_play_pause_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (playback.playWhenReady) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playback.playWhenReady) "Pause (hold to restart)" else "Play (hold to restart)",
+                        tint = cs.onPrimary,
+                        modifier = Modifier.size(26.dp)
+                    )
                 }
             }
 
@@ -781,6 +854,18 @@ fun SonoraPlayerOverlay(
             onUndo = onUndoQueue,
             onPlayNextItems = { items -> items.asReversed().forEach { onPlayNextCurrent(it) } },
             onAddToPlaylistItems = { items -> if (items.isNotEmpty()) onAddToPlaylistQueueItems(items) },
+            onSaveQueueAsPlaylist = { items -> if (items.isNotEmpty()) onAddToPlaylistQueueItems(items) },
+            onRemoveDuplicates = onRemoveDuplicatesQueue,
+            onClearPlayed = onClearPlayedQueue,
+            onClearUpcoming = onClearUpcomingQueue,
+            onReshuffleUpcoming = onReshuffleUpcomingQueue,
+            onStopAfterSong = {
+                val turningOn = playback.repeatMode != SonoraRepeatMode.STOP_AFTER_TRACK
+                onSetRepeatMode(if (turningOn) SonoraRepeatMode.STOP_AFTER_TRACK else SonoraRepeatMode.OFF)
+                gestureFeedback = if (turningOn) "Stopping after this song" else "Stop after song off"
+            },
+            onLoadSimilarSuggestions = onLoadSimilarSuggestions,
+            onAddSimilarTracks = onAddSimilarTracks,
             onDismiss = { showQueueSheet = false }
         )
     }
@@ -844,7 +929,17 @@ fun SonoraPlayerOverlay(
                 showOrganizeSheet = false
                 onOpenBackup()
             },
-            onDismiss = { showOrganizeSheet = false }
+            onDismiss = { showOrganizeSheet = false },
+            savedAbLoops = savedAbLoops,
+            onSaveAbLoop = onSaveAbLoop,
+            onApplyAbLoop = onApplyAbLoop,
+            onDeleteAbLoop = onDeleteAbLoop,
+            trimStartMs = trackPersonalState?.trimStartMs ?: 0L,
+            trimEndMs = trackPersonalState?.trimEndMs ?: 0L,
+            onSetTrimPoints = onSetTrimPoints,
+            lastPositionMs = trackPersonalState?.lastPositionMs ?: 0L,
+            lyricSnippet = lyricSnippet,
+            onAddNoteWithPhoto = onAddNoteWithPhoto
         )
     }
 

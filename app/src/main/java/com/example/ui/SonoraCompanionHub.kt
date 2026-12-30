@@ -511,9 +511,11 @@ class SonoraCompanionHub(
     fun previewBackup(json: String): BackupPreview? = BackupManager.preview(json)
     fun restoreBackup(json: String, onDone: (Boolean) -> Unit) {
         scope.launch {
-            val restoredTheme = runCatching { BackupManager.restore(json, database) }.getOrNull()
-            if (restoredTheme != null) {
-                settingsRepo.updateThemeConfig { restoredTheme }
+            val result = runCatching { BackupManager.restore(json, database) }
+            if (result.isSuccess) {
+                result.getOrNull()?.let { restoredTheme ->
+                    settingsRepo.updateThemeConfig { restoredTheme }
+                }
                 onDone(true)
             } else {
                 onDone(false)

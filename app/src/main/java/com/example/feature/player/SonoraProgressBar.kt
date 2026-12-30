@@ -1,5 +1,7 @@
 package com.example.feature.player
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -14,11 +16,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -68,13 +74,33 @@ fun SonoraProgressBar(
     bookmarkFractions: List<Float> = emptyList(),
     loopStartFraction: Float? = null,
     loopEndFraction: Float? = null,
+    trackKey: Any? = null,
     testTag: String = "np_seek_bar"
 ) {
     val reduceMotion = SonoraTheme.tokens.motion.reduceMotion
     val clampedValue = value.coerceIn(0f, 1f)
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
+    val scope = rememberCoroutineScope()
+
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(clampedValue) }
-    val displayFraction = if (isDragging) dragFraction else clampedValue
+    val tapAnim = remember { Animatable(clampedValue) }
+    var isTapAnimating by remember { mutableStateOf(false) }
+
+    // Snap immediately when track changes so we never animate from old song's position.
+    LaunchedEffect(trackKey) {
+        isDragging = false
+        isTapAnimating = false
+        dragFraction = clampedValue
+        tapAnim.snapTo(clampedValue)
+    }
+
+    val displayFraction = when {
+        isDragging -> dragFraction
+        isTapAnimating -> tapAnim.value
+        else -> clampedValue
+    }
 
     val waveAnimated = (style == ProgressBarStyleId.WAVY_PILL || style == ProgressBarStyleId.SQUIGGLE_GLOW) &&
         isPlaying && !reduceMotion && interactive
@@ -103,29 +129,42 @@ fun SonoraProgressBar(
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    onValueChange(frac)
-                    onValueChangeFinished?.invoke()
+                    val startFrac = displayFraction
+                    latestOnValueChange(frac)
+                    latestOnValueChangeFinished?.invoke()
+                    if (!reduceMotion) {
+                        isTapAnimating = true
+                        scope.launch {
+                            tapAnim.snapTo(startFrac)
+                            tapAnim.animateTo(
+                                targetValue = frac,
+                                animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing)
+                            )
+                            isTapAnimating = false
+                        }
+                    }
                 }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
+                        isTapAnimating = false
                         isDragging = true
                         dragFraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        onValueChange(dragFraction)
+                        latestOnValueChange(dragFraction)
                     },
                     onDragEnd = {
                         isDragging = false
-                        onValueChangeFinished?.invoke()
+                        latestOnValueChangeFinished?.invoke()
                     },
                     onDragCancel = {
                         isDragging = false
-                        onValueChangeFinished?.invoke()
+                        latestOnValueChangeFinished?.invoke()
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         dragFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        onValueChange(dragFraction)
+                        latestOnValueChange(dragFraction)
                     }
                 )
             }

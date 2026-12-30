@@ -149,11 +149,23 @@ object TagTools {
             it.formatExtension.lowercase() in lossyFormats && br in 1..127
         }
 
-        // Group exact duplicates by fingerprint, or near-duplicates by normalized title+artist+2s duration bucket
-        val dupes = tracks.groupBy {
-            if (it.fingerprint.isNotBlank()) it.fingerprint
-            else "${it.title.lowercase().trim()}|${it.artist.lowercase().trim()}|${it.durationMs / 2000L}"
-        }.values.filter { it.size > 1 }.toList()
+        // Group exact duplicates by fingerprint AND near-duplicates by normalized title+artist+duration (±3s)
+        val exactGroups = tracks
+            .filter { it.fingerprint.isNotBlank() }
+            .groupBy { it.fingerprint }
+            .values
+            .filter { it.size > 1 }
+        val seenIds = exactGroups.flatten().mapTo(HashSet()) { it.id }
+        val nearGroups = tracks
+            .filter { it.id !in seenIds }
+            .groupBy { t ->
+                val normTitle = t.title.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
+                val normArtist = t.artist.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
+                "$normTitle|$normArtist|${t.durationMs / 3000L}"
+            }
+            .values
+            .filter { it.size > 1 }
+        val dupes = exactGroups + nearGroups
 
         // Detect inconsistent artist spellings differing only by case/spacing
         val artistBuckets = tracks

@@ -35,9 +35,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ScrobbleQueueEntity::class,
         TrackArtistRelationEntity::class,
         TrackGenreRelationEntity::class,
-        TrackArtCacheEntity::class
+        TrackArtCacheEntity::class,
+        ListPlaybackMemoryEntity::class,
+        SavedAbLoopEntity::class,
+        ListCustomOrderEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class SonoraDatabase : RoomDatabase() {
@@ -49,6 +52,7 @@ abstract class SonoraDatabase : RoomDatabase() {
     abstract fun queueDao(): QueueDao
     abstract fun phaseDao(): PhaseDao
     abstract fun artCacheDao(): ArtCacheDao
+    abstract fun v7FeaturesDao(): V7FeaturesDao
 
     companion object {
         const val DB_NAME = "sonora_library.db"
@@ -73,7 +77,8 @@ abstract class SonoraDatabase : RoomDatabase() {
                     SonoraPhaseMigrations.MIGRATION_2_3,
                     SonoraPhaseMigrations.MIGRATION_3_4,
                     SonoraPhaseMigrations.MIGRATION_4_5,
-                    ArtCacheMigrations.MIGRATION_5_6
+                    ArtCacheMigrations.MIGRATION_5_6,
+                    SonoraV7Migrations.MIGRATION_6_7
                 )
                 .fallbackToDestructiveMigrationOnDowngrade(false)
                 .addCallback(object : Callback() {

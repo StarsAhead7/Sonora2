@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DragHandle
@@ -77,18 +78,31 @@ import com.example.core.designsystem.topShadowProgressProvider
 import com.example.core.library.data.db.PlaylistSummary
 import com.example.core.library.data.db.TrackEntity
 import com.example.core.library.data.prefs.SonoraSettings
+import com.example.core.library.sorting.FabSide
+import com.example.core.library.sorting.ListFabAction
 import com.example.core.library.sorting.ListSortOption
+import com.example.core.library.sorting.LocalListFabConfig
+import com.example.core.library.sorting.LocalPersonalStatesByFp
 import com.example.core.library.sorting.SonoraSorter
 import com.example.core.library.sorting.SortField
 import com.example.core.library.sorting.SortListKeys
 import com.example.core.library.sorting.subtitleLine
 import com.example.core.ui.AddToPlaylistSheet
 import com.example.core.ui.ConfirmRemoveSongsDialog
+import com.example.core.ui.InlineListSearchBar
+import com.example.core.ui.ListResumeChip
+import com.example.core.ui.SonoraAddSongsPickerSheet
+import com.example.core.ui.SonoraBatchRateDialog
 import com.example.core.ui.SonoraEmptyState
+import com.example.core.ui.SonoraListFab
 import com.example.core.ui.SonoraSelectionActionBar
+import com.example.core.ui.SonoraSelectionInfoDialog
 import com.example.core.ui.SonoraSortPill
 import com.example.core.ui.SonoraTrackRow
 import com.example.core.ui.formatDuration
+import com.example.core.ui.pickWeightedSurpriseIndex
+import com.example.core.ui.rememberFabVisibleOnScroll
+import com.example.core.ui.rememberMediaStoreDeleteRequester
 import com.example.core.ui.shareTracks
 import com.example.ui.SonoraViewModel
 import kotlinx.coroutines.Dispatchers
@@ -193,12 +207,31 @@ fun PlaylistDetailScreen(
     }
     val isSmart = userPlaylist?.isSmart == true
     val sortOption = settings.sortOptionFor(listKey)
-    val displayTracks = remember(baseTracks, sortOption) {
+    val sortedDisplayTracks = remember(baseTracks, sortOption) {
         SonoraSorter.sortTracks(baseTracks, sortOption)
+    }
+    var inlineSearchOpen by remember(target) { mutableStateOf(false) }
+    var inlineSearchQuery by remember(target) { mutableStateOf("") }
+    val displayTracks = remember(sortedDisplayTracks, inlineSearchQuery) {
+        val q = inlineSearchQuery.trim().lowercase()
+        if (q.isEmpty()) sortedDisplayTracks
+        else sortedDisplayTracks.filter {
+            it.title.lowercase().contains(q) ||
+                it.artist.lowercase().contains(q) ||
+                it.album.lowercase().contains(q)
+        }
+    }
+    val listMemory by remember(listKey) {
+        viewModel.observeListMemory(listKey)
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val fabConfig = LocalListFabConfig.current
+    val personalStatesByFp = LocalPersonalStatesByFp.current
+    val playWithCtx: (List<TrackEntity>, Int, Long) -> Unit = { list, idx, startMs ->
+        viewModel.playFromList(list, idx, contextKey = listKey, startPositionMs = startMs)
     }
     val isReorderUnlocked = settings.playlistReorderUnlocked
     val isCustomManual = target is PlaylistDetailTarget.User && !isSmart && sortOption.field == SortField.CUSTOM
-    val canReorder = isCustomManual && isReorderUnlocked
+    val canReorder = isCustomManual && isReorderUnlocked && inlineSearchQuery.isBlank()
 
     val customCoverPath = if (target is PlaylistDetailTarget.User) {
         settings.playlistCoverUris[target.playlistId]
@@ -224,12 +257,28 @@ fun PlaylistDetailScreen(
 
     var selectedIds by remember(target) { mutableStateOf<Set<Long>>(emptySet()) }
     var showAddToPlaylist by remember { mutableStateOf(false) }
+    var showAddSongsPicker by remember { mutableStateOf(false) }
+    var showBatchRateDialog by remember { mutableStateOf(false) }
+    var showSelectionInfoDialog by remember { mutableStateOf(false) }
     var showConfirmRemove by remember { mutableStateOf(false) }
     var showConfirmDelete by remember { mutableStateOf(false) }
     val isSelectionMode = selectedIds.isNotEmpty()
+    val deleteRequester = rememberMediaStoreDeleteRequester { deleted, _ ->
+        if (deleted) {
+            selectedIds = emptySet()
+            viewModel.triggerScan()
+        }
+    }
 
     BackHandler(enabled = true) {
-        if (isSelectionMode) selectedIds = emptySet() else onBack()
+        when {
+            isSelectionMode -> selectedIds = emptySet()
+            inlineSearchOpen -> {
+                inlineSearchOpen = false
+                inlineSearchQuery = ""
+            }
+            else -> onBack()
+        }
     }
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -453,7 +502,7 @@ fun PlaylistDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Button(
-                                onClick = { if (displayTracks.isNotEmpty()) onPlayFromList(displayTracks, 0) },
+                                onClick = { if (displayTracks.isNotEmpty()) playWithCtx(displayTracks, 0, 0L) },
                                 enabled = displayTracks.isNotEmpty(),
                                 shape = CircleShape,
                                 modifier = Modifier.weight(1f).height(52.dp).testTag("playlist_play_all")
@@ -463,7 +512,7 @@ fun PlaylistDetailScreen(
                                 Text("Play", fontWeight = FontWeight.Bold)
                             }
                             FilledTonalButton(
-                                onClick = { if (displayTracks.isNotEmpty()) onPlayFromList(displayTracks.shuffled(), 0) },
+                                onClick = { if (displayTracks.isNotEmpty()) playWithCtx(displayTracks.shuffled(), 0, 0L) },
                                 enabled = displayTracks.isNotEmpty(),
                                 shape = CircleShape,
                                 modifier = Modifier.weight(1f).height(52.dp).testTag("playlist_shuffle_all")
@@ -472,6 +521,43 @@ fun PlaylistDetailScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Shuffle", fontWeight = FontWeight.Bold)
                             }
+                        }
+
+                        if (isUser && !isSmart) {
+                            FilledTonalButton(
+                                onClick = { showAddSongsPicker = true },
+                                shape = CircleShape,
+                                modifier = Modifier.fillMaxWidth().testTag("playlist_add_songs_btn")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Add songs")
+                            }
+                        }
+
+                        listMemory?.let { mem ->
+                            val memTrack = trackByFp[mem.songFingerprint]
+                            if (memTrack != null && shownTracks.any { it.fingerprint == mem.songFingerprint }) {
+                                ListResumeChip(
+                                    memory = mem,
+                                    trackTitle = memTrack.title,
+                                    onResume = {
+                                        val idx = shownTracks.indexOfFirst { it.fingerprint == mem.songFingerprint }
+                                        if (idx >= 0) playWithCtx(shownTracks, idx, mem.positionMs)
+                                    }
+                                )
+                            }
+                        }
+
+                        if (inlineSearchOpen) {
+                            InlineListSearchBar(
+                                query = inlineSearchQuery,
+                                onQueryChange = { inlineSearchQuery = it },
+                                onClose = {
+                                    inlineSearchOpen = false
+                                    inlineSearchQuery = ""
+                                }
+                            )
                         }
                     }
                 }
@@ -500,7 +586,7 @@ fun PlaylistDetailScreen(
                                 Surface(
                                     shape = segmentedCardShape(idx, shownTracks.size, outerCorner = 22.dp, innerCorner = 8.dp),
                                     color = if (isDragging) cs.primaryContainer else cs.surfaceContainerLow,
-                                    onClick = { onPlayFromList(shownTracks, idx) },
+                                    onClick = { playWithCtx(shownTracks, idx, 0L) },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -571,7 +657,7 @@ fun PlaylistDetailScreen(
                                     if (isSelectionMode) {
                                         selectedIds = if (isSel) selectedIds - track.id else selectedIds + track.id
                                     } else {
-                                        onPlayFromList(displayTracks, idx)
+                                        playWithCtx(displayTracks, idx, 0L)
                                     }
                                 },
                                 onLongClick = {
@@ -591,6 +677,63 @@ fun PlaylistDetailScreen(
             }
         }
 
+        val fabVisibleByScroll = rememberFabVisibleOnScroll(lazyListState, fabConfig)
+        if (!isSelectionMode) {
+            val availableFabActions = remember(isUser, isSmart, listMemory) {
+                buildSet {
+                    add(ListFabAction.PLAY_ALL)
+                    add(ListFabAction.SHUFFLE_ALL)
+                    add(ListFabAction.SURPRISE_ME)
+                    add(ListFabAction.GO_TO_CURRENT)
+                    if (listMemory != null) add(ListFabAction.RESUME_LIST)
+                    add(ListFabAction.PLAY_FAVORITES)
+                    if (isUser && !isSmart) add(ListFabAction.ADD_SONGS)
+                    add(ListFabAction.SEARCH_IN_LIST)
+                    add(ListFabAction.SCROLL_TOP)
+                    add(ListFabAction.SCROLL_BOTTOM)
+                }
+            }
+            SonoraListFab(
+                visibleByScroll = fabVisibleByScroll,
+                config = fabConfig,
+                availableActions = availableFabActions,
+                onAction = { action ->
+                    when (action) {
+                        ListFabAction.PLAY_ALL -> if (shownTracks.isNotEmpty()) playWithCtx(shownTracks, 0, 0L)
+                        ListFabAction.SHUFFLE_ALL -> if (shownTracks.isNotEmpty()) playWithCtx(shownTracks.shuffled(), 0, 0L)
+                        ListFabAction.SURPRISE_ME -> {
+                            val pick = pickWeightedSurpriseIndex(shownTracks, personalStatesByFp)
+                            if (pick >= 0) playWithCtx(shownTracks, pick, 0L)
+                        }
+                        ListFabAction.GO_TO_CURRENT -> {
+                            val idx = shownTracks.indexOfFirst { it.id == currentTrackId }
+                            if (idx >= 0) scope.launch { lazyListState.animateScrollToItem(idx + 1) }
+                        }
+                        ListFabAction.RESUME_LIST -> {
+                            val mem = listMemory
+                            if (mem != null) {
+                                val idx = shownTracks.indexOfFirst { it.fingerprint == mem.songFingerprint }
+                                if (idx >= 0) playWithCtx(shownTracks, idx, mem.positionMs)
+                            }
+                        }
+                        ListFabAction.PLAY_FAVORITES -> {
+                            val favs = shownTracks.filter { it.fingerprint in favoriteFps }
+                            if (favs.isNotEmpty()) playWithCtx(favs, 0, 0L)
+                        }
+                        ListFabAction.ADD_SONGS -> if (isUser && !isSmart) showAddSongsPicker = true
+                        ListFabAction.SEARCH_IN_LIST -> inlineSearchOpen = !inlineSearchOpen
+                        ListFabAction.SORT -> Unit
+                        ListFabAction.SCROLL_TOP -> scope.launch { lazyListState.animateScrollToItem(0) }
+                        ListFabAction.SCROLL_BOTTOM -> if (shownTracks.isNotEmpty()) scope.launch { lazyListState.animateScrollToItem(shownTracks.size) }
+                    }
+                },
+                modifier = Modifier
+                    .align(if (fabConfig.side == FabSide.END) Alignment.BottomEnd else Alignment.BottomStart)
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = bottomPadding + 8.dp)
+            )
+        }
+
         val chosen = remember(selectedIds, displayTracks) { displayTracks.filter { it.id in selectedIds } }
         val allFav = chosen.isNotEmpty() && chosen.all { it.fingerprint in favoriteFps }
         SonoraSelectionActionBar(
@@ -600,7 +743,7 @@ fun PlaylistDetailScreen(
             onSelectAll = { selectedIds = displayTracks.mapTo(HashSet()) { it.id } },
             onPlayNow = {
                 if (chosen.isNotEmpty()) {
-                    onPlayFromList(chosen, 0)
+                    playWithCtx(chosen, 0, 0L)
                     selectedIds = emptySet()
                 }
             },
@@ -632,9 +775,49 @@ fun PlaylistDetailScreen(
                 { showConfirmRemove = true }
             } else null,
             removeLabel = "Remove",
+            onInvertSelection = {
+                val allIds = displayTracks.mapTo(HashSet()) { it.id }
+                selectedIds = allIds - selectedIds
+            },
+            onRateSelected = if (chosen.isNotEmpty()) { { showBatchRateDialog = true } } else null,
+            onShowInfo = if (chosen.isNotEmpty()) { { showSelectionInfoDialog = true } } else null,
+            onDeleteFromDevice = if (chosen.isNotEmpty()) { { deleteRequester(chosen) } } else null,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = (bottomPadding - 8.dp).coerceAtLeast(16.dp))
+        )
+    }
+
+    if (showAddSongsPicker && target is PlaylistDetailTarget.User && !isSmart) {
+        val existingFps = remember(baseTracks) { baseTracks.mapTo(HashSet()) { it.fingerprint } }
+        SonoraAddSongsPickerSheet(
+            allTracks = allTracks,
+            existingFingerprints = existingFps,
+            title = "Add to $title",
+            onConfirm = { picked ->
+                if (picked.isNotEmpty()) viewModel.hub.addTracksToPlaylist(target.playlistId, picked)
+            },
+            onDismiss = { showAddSongsPicker = false }
+        )
+    }
+
+    if (showBatchRateDialog) {
+        val chosen = displayTracks.filter { it.id in selectedIds }
+        SonoraBatchRateDialog(
+            songCount = chosen.size,
+            onApplyHalfStars = { hs ->
+                viewModel.setRatingHalfStarsBatch(chosen.map { it.fingerprint }, hs)
+                selectedIds = emptySet()
+            },
+            onDismiss = { showBatchRateDialog = false }
+        )
+    }
+
+    if (showSelectionInfoDialog) {
+        val chosen = displayTracks.filter { it.id in selectedIds }
+        SonoraSelectionInfoDialog(
+            tracks = chosen,
+            onDismiss = { showSelectionInfoDialog = false }
         )
     }
 

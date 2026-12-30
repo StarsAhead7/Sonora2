@@ -39,11 +39,15 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -103,7 +107,12 @@ data class SonoraSelectionBarData(
     val onEditTags: (() -> Unit)? = null,
     val onShare: (() -> Unit)? = null,
     val onRemove: (() -> Unit)? = null,
-    val removeLabel: String = "Remove"
+    val removeLabel: String = "Remove",
+    val onInvertSelection: (() -> Unit)? = null,
+    val onRateSelected: (() -> Unit)? = null,
+    val onShowInfo: (() -> Unit)? = null,
+    val onMergePlaylists: (() -> Unit)? = null,
+    val onDeleteFromDevice: (() -> Unit)? = null
 )
 
 @Stable
@@ -127,6 +136,11 @@ class SonoraSelectionHostState {
         if (data?.ownerId == ownerId) {
             visible = false
         }
+    }
+
+    fun forceClear() {
+        data?.onClear?.invoke()
+        visible = false
     }
 }
 
@@ -203,6 +217,11 @@ fun SonoraSelectionActionBar(
     onShare: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
     removeLabel: String = "Remove",
+    onInvertSelection: (() -> Unit)? = null,
+    onRateSelected: (() -> Unit)? = null,
+    onShowInfo: (() -> Unit)? = null,
+    onMergePlaylists: (() -> Unit)? = null,
+    onDeleteFromDevice: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     useRootOverlay: Boolean = true
 ) {
@@ -224,7 +243,12 @@ fun SonoraSelectionActionBar(
         onEditTags = onEditTags,
         onShare = onShare,
         onRemove = onRemove,
-        removeLabel = removeLabel
+        removeLabel = removeLabel,
+        onInvertSelection = onInvertSelection,
+        onRateSelected = onRateSelected,
+        onShowInfo = onShowInfo,
+        onMergePlaylists = onMergePlaylists,
+        onDeleteFromDevice = onDeleteFromDevice
     )
 
     if (hostState != null) {
@@ -441,12 +465,52 @@ private fun SonoraSelectionPillContent(
                                 modifier = Modifier.testTag("sel_edit_tags")
                             )
                         }
+                        data.onInvertSelection?.let { fn ->
+                            DropdownMenuItem(
+                                text = { Text("Invert selection") },
+                                leadingIcon = { Icon(Icons.Rounded.SwapHoriz, contentDescription = null) },
+                                onClick = { moreExpanded = false; fn() },
+                                modifier = Modifier.testTag("sel_invert")
+                            )
+                        }
+                        data.onRateSelected?.let { fn ->
+                            DropdownMenuItem(
+                                text = { Text("Rate selected") },
+                                leadingIcon = { Icon(Icons.Rounded.Star, contentDescription = null) },
+                                onClick = { moreExpanded = false; fn() },
+                                modifier = Modifier.testTag("sel_rate")
+                            )
+                        }
+                        data.onMergePlaylists?.let { fn ->
+                            DropdownMenuItem(
+                                text = { Text("Merge into playlist") },
+                                leadingIcon = { Icon(Icons.Rounded.MergeType, contentDescription = null) },
+                                onClick = { moreExpanded = false; fn() },
+                                modifier = Modifier.testTag("sel_merge_playlists")
+                            )
+                        }
+                        data.onShowInfo?.let { fn ->
+                            DropdownMenuItem(
+                                text = { Text("Show selection info") },
+                                leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null) },
+                                onClick = { moreExpanded = false; fn() },
+                                modifier = Modifier.testTag("sel_info")
+                            )
+                        }
                         data.onRemove?.let { fn ->
                             DropdownMenuItem(
                                 text = { Text(data.removeLabel, color = cs.error) },
                                 leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = cs.error) },
                                 onClick = { moreExpanded = false; fn() },
                                 modifier = Modifier.testTag("sel_remove")
+                            )
+                        }
+                        data.onDeleteFromDevice?.let { fn ->
+                            DropdownMenuItem(
+                                text = { Text("Delete from device", color = cs.error) },
+                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = cs.error) },
+                                onClick = { moreExpanded = false; fn() },
+                                modifier = Modifier.testTag("sel_delete_device")
                             )
                         }
                     }

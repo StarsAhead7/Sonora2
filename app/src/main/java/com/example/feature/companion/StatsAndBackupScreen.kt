@@ -55,9 +55,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.ui.graphics.toArgb
 import com.example.core.companion.BackupPreview
 import com.example.core.companion.ListeningStatsReport
+import com.example.core.companion.ShareCardRenderer
 import com.example.core.companion.StatsEngine
+import com.example.core.companion.StatsPeriod
 import com.example.core.designsystem.ThemeConfig
 import com.example.core.library.data.db.PlayEventEntity
 import kotlinx.coroutines.launch
@@ -90,6 +94,12 @@ fun StatsAndBackupScreen(
     var pendingRestoreJson by remember { mutableStateOf<String?>(null) }
     var pendingPreview by remember { mutableStateOf<BackupPreview?>(null) }
     var pendingExportFormat by remember { mutableStateOf("csv") }
+    var selectedPeriod by remember { mutableStateOf(StatsPeriod.ALL_TIME) }
+    val activeStats = remember(playEvents, stats, selectedPeriod) {
+        if (selectedPeriod == StatsPeriod.ALL_TIME) stats
+        else StatsEngine.computeForPeriod(playEvents, selectedPeriod)
+    }
+    val accentArgb = MaterialTheme.colorScheme.primary.toArgb()
 
     val exportStatsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/csv")
@@ -166,11 +176,41 @@ fun StatsAndBackupScreen(
                         }
                     }
                     item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatsPeriod.entries.forEach { period ->
+                                FilterChip(
+                                    selected = selectedPeriod == period,
+                                    onClick = { selectedPeriod = period },
+                                    label = { Text(period.label) }
+                                )
+                            }
+                        }
+                    }
+                    item {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            StatTile("Plays", stats.totalPlays.toString(), Modifier.weight(1f))
-                            StatTile("Minutes", "${stats.totalListeningMs / 60_000L}", Modifier.weight(1f))
-                            StatTile("Streak", "${stats.currentStreakDays}d", Modifier.weight(1f))
-                            StatTile("Best", "${stats.longestStreakDays}d", Modifier.weight(1f))
+                            StatTile("Plays", activeStats.totalPlays.toString(), Modifier.weight(1f))
+                            StatTile("Minutes", "${activeStats.totalListeningMs / 60_000L}", Modifier.weight(1f))
+                            StatTile("Streak", "${activeStats.currentStreakDays}d", Modifier.weight(1f))
+                            StatTile("Best", "${activeStats.longestStreakDays}d", Modifier.weight(1f))
+                        }
+                    }
+                    item {
+                        Button(
+                            onClick = {
+                                val bmp = ShareCardRenderer.renderRecapCard(selectedPeriod.label, activeStats, accentArgb)
+                                val ok = ShareCardRenderer.shareBitmapAsPng(
+                                    context = context,
+                                    bitmap = bmp,
+                                    fileName = "sonora_recap_${selectedPeriod.name.lowercase()}.png",
+                                    chooserTitle = "Share listening recap"
+                                )
+                                if (!ok) statusMsg = "Could not share recap card"
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("share_recap_card_button")
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share ${selectedPeriod.label} Recap Card")
                         }
                     }
                     item {
@@ -215,10 +255,10 @@ fun StatsAndBackupScreen(
                             }
                         }
                     }
-                    if (stats.topArtists.isNotEmpty()) {
+                    if (activeStats.topArtists.isNotEmpty()) {
                         item { Text("Top Artists Recap", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
-                        items(stats.topArtists.take(5), key = { "artist_${it.label}" }) { item ->
-                            val max = stats.topArtists.first().count.coerceAtLeast(1)
+                        items(activeStats.topArtists.take(5), key = { "artist_${it.label}" }) { item ->
+                            val max = activeStats.topArtists.first().count.coerceAtLeast(1)
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Row(Modifier.fillMaxWidth()) {
                                     Text(item.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
@@ -228,9 +268,9 @@ fun StatsAndBackupScreen(
                             }
                         }
                     }
-                    if (stats.formatBreakdown.isNotEmpty()) {
+                    if (activeStats.formatBreakdown.isNotEmpty()) {
                         item { Text("Format Breakdown", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
-                        items(stats.formatBreakdown, key = { "fmt_${it.label}" }) { fmt ->
+                        items(activeStats.formatBreakdown, key = { "fmt_${it.label}" }) { fmt ->
                             Row(Modifier.fillMaxWidth()) {
                                 Text(fmt.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                                 Text("${fmt.count} plays", style = MaterialTheme.typography.labelSmall)
@@ -291,6 +331,9 @@ fun StatsAndBackupScreen(
                                     Text("Personal states: ${prev.ratingsCount} · Tags: ${prev.tagsCount} · Notes: ${prev.notesCount}", style = MaterialTheme.typography.bodySmall)
                                     Text("Playlists: ${prev.playlistsCount} · EQ Presets: ${prev.eqPresetsCount} · Lyrics: ${prev.lyricsCount}", style = MaterialTheme.typography.bodySmall)
                                     Text("Play events: ${prev.playEventsCount} · Theme included: ${if (prev.hasTheme) "Yes" else "No"}", style = MaterialTheme.typography.bodySmall)
+                                    if (prev.abLoopsCount > 0 || prev.customOrdersCount > 0 || prev.listMemoriesCount > 0) {
+                                        Text("A-B loops: ${prev.abLoopsCount} · Custom orders: ${prev.customOrdersCount} · List memories: ${prev.listMemoriesCount}", style = MaterialTheme.typography.bodySmall)
+                                    }
                                     HorizontalDivider()
                                     Button(
                                         onClick = {

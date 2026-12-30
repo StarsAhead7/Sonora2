@@ -3,12 +3,15 @@ package com.example.core.companion
 import com.example.core.designsystem.ThemeConfig
 import com.example.core.library.data.db.BookmarkEntity
 import com.example.core.library.data.db.EqPresetEntity
+import com.example.core.library.data.db.ListCustomOrderEntity
+import com.example.core.library.data.db.ListPlaybackMemoryEntity
 import com.example.core.library.data.db.LyricsEntity
 import com.example.core.library.data.db.MoodEntity
 import com.example.core.library.data.db.NoteEntity
 import com.example.core.library.data.db.PlayEventEntity
 import com.example.core.library.data.db.PlaylistEntity
 import com.example.core.library.data.db.PlaylistTrackCrossRef
+import com.example.core.library.data.db.SavedAbLoopEntity
 import com.example.core.library.data.db.SonoraDatabase
 import com.example.core.library.data.db.TagEntity
 import com.example.core.library.data.db.TrackMoodCrossRef
@@ -30,15 +33,18 @@ data class BackupPreview(
     val eqPresetsCount: Int,
     val lyricsCount: Int,
     val playEventsCount: Int,
-    val hasTheme: Boolean
+    val hasTheme: Boolean,
+    val abLoopsCount: Int = 0,
+    val customOrdersCount: Int = 0,
+    val listMemoriesCount: Int = 0
 )
 
 /**
  * Single-file JSON backup & restore matching personal metadata by audio fingerprint
- * so ratings, tags, notes, playlists, EQ presets, lyrics, and stats survive moved files or new phones.
+ * so ratings, tags, notes, playlists, EQ presets, lyrics, loops, orders, and stats survive moved files or new phones.
  */
 object BackupManager {
-    const val SCHEMA_VERSION = 2
+    const val SCHEMA_VERSION = 3
 
     suspend fun exportJson(database: SonoraDatabase, theme: ThemeConfig): String = withContext(Dispatchers.IO) {
         val personal = database.personalStateDao().observeAllStates().first()
@@ -53,6 +59,9 @@ object BackupManager {
         val eqPresets = database.phaseDao().getAllEqPresetsSnapshot()
         val lyrics = database.phaseDao().getAllLyricsSnapshot()
         val events = database.phaseDao().getPlayEventsSnapshot()
+        val abLoops = database.v7FeaturesDao().getAllAbLoopsSnapshot()
+        val customOrders = database.v7FeaturesDao().observeAllCustomOrders().first()
+        val listMemories = database.v7FeaturesDao().observeAllListMemories().first()
         val tagNameById = tags.associateBy({ it.id }, { it.name })
         val moodNameById = moods.associateBy({ it.id }, { it.name })
 
@@ -70,8 +79,11 @@ object BackupManager {
                         put("plays", p.playCount)
                         put("skips", p.skipCount)
                         put("lastPos", p.lastPositionMs)
+                        put("lastPlayedAt", p.lastPlayedAtMs ?: 0L)
                         put("speed", p.perTrackSpeed.toDouble())
                         put("volDb", p.perTrackVolumeOffsetDb.toDouble())
+                        put("trimStart", p.trimStartMs)
+                        put("trimEnd", p.trimEndMs)
                     })
                 }
             })
@@ -130,6 +142,7 @@ object BackupManager {
                         put("key", n.targetKey)
                         put("body", n.body)
                         n.timestampMs?.let { put("ts", it) }
+                        n.photoUri?.takeIf { it.isNotBlank() }?.let { put("photoUri", it) }
                         put("created", n.createdAtMs)
                     })
                 }
@@ -187,6 +200,37 @@ object BackupManager {
                     })
                 }
             })
+            put("savedAbLoops", JSONArray().apply {
+                abLoops.forEach { lp ->
+                    put(JSONObject().apply {
+                        put("fp", lp.fingerprint)
+                        put("label", lp.label)
+                        put("startMs", lp.startMs)
+                        put("endMs", lp.endMs)
+                        put("speed", lp.speed.toDouble())
+                        put("created", lp.createdAtMs)
+                    })
+                }
+            })
+            put("listCustomOrder", JSONArray().apply {
+                customOrders.forEach { co ->
+                    put(JSONObject().apply {
+                        put("listKey", co.listKey)
+                        put("itemKey", co.itemKey)
+                        put("pos", co.position)
+                    })
+                }
+            })
+            put("listPlaybackMemory", JSONArray().apply {
+                listMemories.forEach { lm ->
+                    put(JSONObject().apply {
+                        put("contextKey", lm.contextKey)
+                        put("fp", lm.songFingerprint)
+                        put("pos", lm.positionMs)
+                        put("updated", lm.updatedAtMs)
+                    })
+                }
+            })
         }.toString(2)
     }
 
@@ -203,7 +247,10 @@ object BackupManager {
             eqPresetsCount = o.optJSONArray("eqPresets")?.length() ?: 0,
             lyricsCount = o.optJSONArray("lyrics")?.length() ?: 0,
             playEventsCount = o.optJSONArray("events")?.length() ?: 0,
-            hasTheme = o.has("theme")
+            hasTheme = o.has("theme"),
+            abLoopsCount = o.optJSONArray("savedAbLoops")?.length() ?: 0,
+            customOrdersCount = o.optJSONArray("listCustomOrder")?.length() ?: 0,
+            listMemoriesCount = o.optJSONArray("listPlaybackMemory")?.length() ?: 0
         )
     }.getOrNull()
 
@@ -221,9 +268,12 @@ object BackupManager {
                     isFavorite = item.optBoolean("fav", false),
                     playCount = item.optInt("plays", 0),
                     skipCount = item.optInt("skips", 0),
+                    lastPlayedAtMs = item.optLong("lastPlayedAt", 0L).takeIf { it > 0L },
                     lastPositionMs = item.optLong("lastPos", 0L),
                     perTrackSpeed = item.optDouble("speed", 1.0).toFloat(),
-                    perTrackVolumeOffsetDb = item.optDouble("volDb", 0.0).toFloat()
+                    perTrackVolumeOffsetDb = item.optDouble("volDb", 0.0).toFloat(),
+                    trimStartMs = item.optLong("trimStart", 0L),
+                    trimEndMs = item.optLong("trimEnd", 0L)
                 )
             )
         }
@@ -298,7 +348,8 @@ object BackupManager {
                     targetKey = item.optString("key"),
                     body = item.optString("body"),
                     timestampMs = if (item.has("ts")) item.optLong("ts") else null,
-                    createdAtMs = item.optLong("created", System.currentTimeMillis())
+                    createdAtMs = item.optLong("created", System.currentTimeMillis()),
+                    photoUri = item.optString("photoUri").takeIf { it.isNotBlank() }
                 )
             )
         }
@@ -363,6 +414,50 @@ object BackupManager {
                     playedAtMs = item.optLong("at", System.currentTimeMillis())
                 )
             )
+        }
+        val abArr = o.optJSONArray("savedAbLoops") ?: JSONArray()
+        for (i in 0 until abArr.length()) {
+            val item = abArr.optJSONObject(i) ?: continue
+            val fp = item.optString("fp")
+            if (fp.isBlank()) continue
+            database.v7FeaturesDao().insertAbLoop(
+                SavedAbLoopEntity(
+                    fingerprint = fp,
+                    label = item.optString("label", "Loop"),
+                    startMs = item.optLong("startMs", 0L),
+                    endMs = item.optLong("endMs", 0L),
+                    speed = item.optDouble("speed", 1.0).toFloat().coerceIn(0.25f, 3.0f),
+                    createdAtMs = item.optLong("created", System.currentTimeMillis())
+                )
+            )
+        }
+        val coArr = o.optJSONArray("listCustomOrder") ?: JSONArray()
+        val coItems = buildList {
+            for (i in 0 until coArr.length()) {
+                val item = coArr.optJSONObject(i) ?: continue
+                val listKey = item.optString("listKey")
+                val itemKey = item.optString("itemKey")
+                if (listKey.isNotBlank() && itemKey.isNotBlank()) {
+                    add(ListCustomOrderEntity(listKey = listKey, itemKey = itemKey, position = item.optInt("pos", i)))
+                }
+            }
+        }
+        if (coItems.isNotEmpty()) database.v7FeaturesDao().upsertCustomOrder(coItems)
+        val lmArr = o.optJSONArray("listPlaybackMemory") ?: JSONArray()
+        for (i in 0 until lmArr.length()) {
+            val item = lmArr.optJSONObject(i) ?: continue
+            val ctxKey = item.optString("contextKey")
+            val fp = item.optString("fp")
+            if (ctxKey.isNotBlank() && fp.isNotBlank()) {
+                database.v7FeaturesDao().upsertListMemory(
+                    ListPlaybackMemoryEntity(
+                        contextKey = ctxKey,
+                        songFingerprint = fp,
+                        positionMs = item.optLong("pos", 0L),
+                        updatedAtMs = item.optLong("updated", System.currentTimeMillis())
+                    )
+                )
+            }
         }
         o.optJSONObject("theme")?.let { ThemeConfig.fromJson(it.toString()) }
     }
