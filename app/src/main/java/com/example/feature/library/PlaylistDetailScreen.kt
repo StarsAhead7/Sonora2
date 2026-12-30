@@ -206,9 +206,15 @@ fun PlaylistDetailScreen(
         is PlaylistDetailTarget.System -> SortListKeys.systemCollection(target.id)
     }
     val isSmart = userPlaylist?.isSmart == true
+    val isManualUserPlaylist = target is PlaylistDetailTarget.User && !isSmart
     val sortOption = settings.sortOptionFor(listKey)
-    val sortedDisplayTracks = remember(baseTracks, sortOption) {
-        SonoraSorter.sortTracks(baseTracks, sortOption)
+    val personalStatesByFp = LocalPersonalStatesByFp.current
+    val customOrderKeys by remember(listKey, isManualUserPlaylist) {
+        if (!isManualUserPlaylist) viewModel.observeCustomOrder(listKey)
+        else kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val sortedDisplayTracks = remember(baseTracks, sortOption, personalStatesByFp, customOrderKeys) {
+        SonoraSorter.sortTracks(baseTracks, sortOption, personalStatesByFp, customOrderKeys)
     }
     var inlineSearchOpen by remember(target) { mutableStateOf(false) }
     var inlineSearchQuery by remember(target) { mutableStateOf("") }
@@ -225,13 +231,12 @@ fun PlaylistDetailScreen(
         viewModel.observeListMemory(listKey)
     }.collectAsStateWithLifecycle(initialValue = null)
     val fabConfig = LocalListFabConfig.current
-    val personalStatesByFp = LocalPersonalStatesByFp.current
     val playWithCtx: (List<TrackEntity>, Int, Long) -> Unit = { list, idx, startMs ->
         viewModel.playFromList(list, idx, contextKey = listKey, startPositionMs = startMs)
     }
     val isReorderUnlocked = settings.playlistReorderUnlocked
-    val isCustomManual = target is PlaylistDetailTarget.User && !isSmart && sortOption.field == SortField.CUSTOM
-    val canReorder = isCustomManual && isReorderUnlocked && inlineSearchQuery.isBlank()
+    val isCustomOrder = sortOption.field == SortField.CUSTOM
+    val canReorder = isCustomOrder && isReorderUnlocked && inlineSearchQuery.isBlank()
 
     val customCoverPath = if (target is PlaylistDetailTarget.User) {
         settings.playlistCoverUris[target.playlistId]
@@ -316,11 +321,10 @@ fun PlaylistDetailScreen(
     }
     val shownTracks = if (canReorder) localReorderTracks else displayTracks
     val reorderState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        if (canReorder && target is PlaylistDetailTarget.User) {
-            // Adjust for hero header item at index 0
-            val fromIdx = from.index - 1
-            val toIdx = to.index - 1
-            if (fromIdx in localReorderTracks.indices && toIdx in localReorderTracks.indices) {
+        if (canReorder) {
+            val fromIdx = localReorderTracks.indexOfFirst { "${listKey}_${it.id}_${it.fingerprint.take(10)}" == from.key }
+            val toIdx = localReorderTracks.indexOfFirst { "${listKey}_${it.id}_${it.fingerprint.take(10)}" == to.key }
+            if (fromIdx in localReorderTracks.indices && toIdx in localReorderTracks.indices && fromIdx != toIdx) {
                 localReorderTracks = localReorderTracks.toMutableList().apply {
                     add(toIdx, removeAt(fromIdx))
                 }
@@ -364,7 +368,7 @@ fun PlaylistDetailScreen(
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                if (isCustomManual) {
+                if (isCustomOrder) {
                     IconButton(
                         onClick = { viewModel.setPlaylistReorderUnlocked(!isReorderUnlocked) },
                         modifier = Modifier.testTag("playlist_detail_reorder_lock")
@@ -602,11 +606,11 @@ fun PlaylistDetailScreen(
                                                 },
                                                 onDragStopped = {
                                                     isDraggingTrack = false
-                                                    if (target is PlaylistDetailTarget.User) {
-                                                        viewModel.hub.reorderPlaylistTracks(
-                                                            target.playlistId,
-                                                            localReorderTracks.map { it.fingerprint }
-                                                        )
+                                                    val orderedFps = localReorderTracks.map { it.fingerprint }
+                                                    if (isManualUserPlaylist && target is PlaylistDetailTarget.User) {
+                                                        viewModel.hub.reorderPlaylistTracks(target.playlistId, orderedFps)
+                                                    } else {
+                                                        viewModel.saveCustomOrder(listKey, orderedFps)
                                                     }
                                                 }
                                             )

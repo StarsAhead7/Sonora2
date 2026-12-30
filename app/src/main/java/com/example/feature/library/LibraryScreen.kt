@@ -262,9 +262,13 @@ fun LibraryScreen(
             }
         } else emptyList()
     }
-    val sortedLiked = remember(likedTracks, currentSort, activeTab, personalStatesByFp, inlineSearchQuery) {
+    val likedCustomOrderKeys by remember(activeTab) {
+        if (activeTab == NavTab.LIKED) viewModel.observeCustomOrder(SortListKeys.LIKED)
+        else kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val sortedLiked = remember(likedTracks, currentSort, activeTab, personalStatesByFp, likedCustomOrderKeys, inlineSearchQuery) {
         if (activeTab == NavTab.LIKED) {
-            val base = SonoraSorter.sortTracks(likedTracks, currentSort, personalStatesByFp)
+            val base = SonoraSorter.sortTracks(likedTracks, currentSort, personalStatesByFp, likedCustomOrderKeys)
             val q = inlineSearchQuery.trim().lowercase()
             if (q.isEmpty()) base else base.filter {
                 it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) || it.album.lowercase().contains(q)
@@ -315,16 +319,42 @@ fun LibraryScreen(
         }
     }
     val displayedPlaylists = if (canReorderPlaylists) localPlaylistsOrder else sortedPlaylists
+    val isLikedCustomOrder = activeTab == NavTab.LIKED && currentSort.field == SortField.CUSTOM
+    val canReorderLiked = isLikedCustomOrder &&
+        isReorderUnlocked &&
+        inlineSearchQuery.isBlank() &&
+        !isSelectionMode &&
+        sortedLiked.size > 1
+    var localLikedOrder by remember { mutableStateOf(sortedLiked) }
+    var isDraggingLiked by remember { mutableStateOf(false) }
+    LaunchedEffect(sortedLiked, isDraggingLiked) {
+        if (!isDraggingLiked) {
+            localLikedOrder = sortedLiked
+        }
+    }
+    val displayedLiked = if (canReorderLiked) localLikedOrder else sortedLiked
     val playlistReorderState = rememberReorderableLazyListState(listState) { from, to ->
-        if (canReorderPlaylists) {
-            // Item 0 is playlists_system_grid header
-            val fromIdx = from.index - 1
-            val toIdx = to.index - 1
-            if (fromIdx in localPlaylistsOrder.indices && toIdx in localPlaylistsOrder.indices) {
-                localPlaylistsOrder = localPlaylistsOrder.toMutableList().apply {
-                    add(toIdx, removeAt(fromIdx))
+        when {
+            canReorderPlaylists -> {
+                // Item 0 is playlists_system_grid header
+                val fromIdx = from.index - 1
+                val toIdx = to.index - 1
+                if (fromIdx in localPlaylistsOrder.indices && toIdx in localPlaylistsOrder.indices && fromIdx != toIdx) {
+                    localPlaylistsOrder = localPlaylistsOrder.toMutableList().apply {
+                        add(toIdx, removeAt(fromIdx))
+                    }
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            canReorderLiked -> {
+                val fromIdx = localLikedOrder.indexOfFirst { "liked_${it.id}_${it.fingerprint.take(10)}" == from.key }
+                val toIdx = localLikedOrder.indexOfFirst { "liked_${it.id}_${it.fingerprint.take(10)}" == to.key }
+                if (fromIdx in localLikedOrder.indices && toIdx in localLikedOrder.indices && fromIdx != toIdx) {
+                    localLikedOrder = localLikedOrder.toMutableList().apply {
+                        add(toIdx, removeAt(fromIdx))
+                    }
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
             }
         }
     }
@@ -512,11 +542,25 @@ fun LibraryScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    SonoraSortPill(
-                        listKey = sortListKey,
-                        currentOption = currentSort,
-                        onSelectOption = { onSetSort(sortListKey, it) }
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isLikedCustomOrder) {
+                            IconButton(
+                                onClick = { viewModel.setPlaylistReorderUnlocked(!isReorderUnlocked) },
+                                modifier = Modifier.testTag("liked_reorder_lock_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = if (isReorderUnlocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                                    contentDescription = if (isReorderUnlocked) "Lock custom order" else "Unlock to drag reorder",
+                                    tint = if (isReorderUnlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        SonoraSortPill(
+                            listKey = sortListKey,
+                            currentOption = currentSort,
+                            onSelectOption = { onSetSort(sortListKey, it) }
+                        )
+                    }
                 }
             }
             if ((activeTab == NavTab.SONGS || activeTab == NavTab.LIKED) && inlineSearchOpen) {
@@ -611,36 +655,99 @@ fun LibraryScreen(
                             }
                             NavTab.LIKED -> {
                                 itemsIndexed(
-                                    items = sortedLiked,
-                                    key = { idx, t -> "liked_${t.id}_$idx" },
+                                    items = displayedLiked,
+                                    key = { _, t -> "liked_${t.id}_${t.fingerprint.take(10)}" },
                                     contentType = { _, _ -> "track_row" }
                                 ) { idx, track ->
-                                    val selected = track.id in selectedTrackIds
-                                    SonoraTrackRow(
-                                        track = track,
-                                        index = idx,
-                                        count = sortedLiked.size,
-                                        isPlaying = track.id == currentTrackId,
-                                        isFavorite = true,
-                                        isSelectionMode = isSelectionMode,
-                                        isSelected = selected,
-                                        onClick = {
-                                            if (isSelectionMode) {
-                                                selectedTrackIds = if (selected) selectedTrackIds - track.id else selectedTrackIds + track.id
-                                            } else {
-                                                viewModel.playFromList(sortedLiked, idx, contextKey = SortListKeys.LIKED)
+                                    val likedKey = "liked_${track.id}_${track.fingerprint.take(10)}"
+                                    if (canReorderLiked) {
+                                        ReorderableItem(playlistReorderState, key = likedKey) { isDragging ->
+                                            Surface(
+                                                shape = segmentedCardShape(idx, displayedLiked.size, outerCorner = 22.dp, innerCorner = 8.dp),
+                                                color = if (isDragging) MaterialTheme.colorScheme.primaryContainer
+                                                else MaterialTheme.colorScheme.surfaceContainerLow,
+                                                onClick = { viewModel.playFromList(displayedLiked, idx, contextKey = SortListKeys.LIKED) },
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    IconButton(
+                                                        onClick = {},
+                                                        modifier = Modifier.draggableHandle(
+                                                            onDragStarted = {
+                                                                isDraggingLiked = true
+                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            },
+                                                            onDragStopped = {
+                                                                isDraggingLiked = false
+                                                                viewModel.saveCustomOrder(
+                                                                    SortListKeys.LIKED,
+                                                                    localLikedOrder.map { it.fingerprint }
+                                                                )
+                                                            }
+                                                        )
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.DragHandle,
+                                                            contentDescription = "Reorder ${track.title}",
+                                                            tint = if (isDragging) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = track.title,
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            color = if (isDragging) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = track.subtitleLine,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = if (isDragging) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = formatDuration(track.durationMs),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = if (isDragging) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(end = 10.dp)
+                                                    )
+                                                }
                                             }
-                                        },
-                                        onLongClick = {
-                                            selectedTrackIds = if (selected) selectedTrackIds - track.id else selectedTrackIds + track.id
-                                        },
-                                        onPlayNext = { onPlayNext(track) },
-                                        onAddToQueue = { onAddToQueue(track) },
-                                        onEditTags = { onOpenTagEditor(listOf(track)) },
-                                        onToggleFavorite = {
-                                            viewModel.hub.setFavorite(track.fingerprint, false)
                                         }
-                                    )
+                                    } else {
+                                        val selected = track.id in selectedTrackIds
+                                        SonoraTrackRow(
+                                            track = track,
+                                            index = idx,
+                                            count = displayedLiked.size,
+                                            isPlaying = track.id == currentTrackId,
+                                            isFavorite = true,
+                                            isSelectionMode = isSelectionMode,
+                                            isSelected = selected,
+                                            onClick = {
+                                                if (isSelectionMode) {
+                                                    selectedTrackIds = if (selected) selectedTrackIds - track.id else selectedTrackIds + track.id
+                                                } else {
+                                                    viewModel.playFromList(displayedLiked, idx, contextKey = SortListKeys.LIKED)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                selectedTrackIds = if (selected) selectedTrackIds - track.id else selectedTrackIds + track.id
+                                            },
+                                            onPlayNext = { onPlayNext(track) },
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onEditTags = { onOpenTagEditor(listOf(track)) },
+                                            onToggleFavorite = {
+                                                viewModel.hub.setFavorite(track.fingerprint, false)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                             NavTab.ALBUMS -> {
@@ -1869,8 +1976,16 @@ private fun LibraryDetailModal(
     }
 
     val sortOption = settings.sortOptionFor(listKey)
-    val displayTracks = remember(baseTracks, sortOption) { SonoraSorter.sortTracks(baseTracks, sortOption) }
-    val canReorder = playlistId != null && sortOption.field == SortField.CUSTOM
+    val personalStatesByFp = LocalPersonalStatesByFp.current
+    val customOrderKeys by remember(listKey, playlistId) {
+        if (playlistId == null) viewModel.observeCustomOrder(listKey)
+        else kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val displayTracks = remember(baseTracks, sortOption, personalStatesByFp, customOrderKeys) {
+        SonoraSorter.sortTracks(baseTracks, sortOption, personalStatesByFp, customOrderKeys)
+    }
+    val isCustomOrder = sortOption.field == SortField.CUSTOM
+    val canReorder = isCustomOrder && settings.playlistReorderUnlocked && displayTracks.size > 1 && !isSelectionMode
     val lazyListState = rememberLazyListState()
     var localDetailTracks by remember(listKey) { mutableStateOf(displayTracks) }
     var isDraggingDetail by remember(listKey) { mutableStateOf(false) }
@@ -1894,11 +2009,15 @@ private fun LibraryDetailModal(
         )
     }
     val reorderState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        if (playlistId != null && canReorder && from.index in localDetailTracks.indices && to.index in localDetailTracks.indices) {
-            localDetailTracks = localDetailTracks.toMutableList().apply {
-                add(to.index, removeAt(from.index))
+        if (canReorder) {
+            val fromIdx = localDetailTracks.indexOfFirst { "${listKey}_${it.id}_${it.fingerprint.take(10)}" == from.key }
+            val toIdx = localDetailTracks.indexOfFirst { "${listKey}_${it.id}_${it.fingerprint.take(10)}" == to.key }
+            if (fromIdx in localDetailTracks.indices && toIdx in localDetailTracks.indices && fromIdx != toIdx) {
+                localDetailTracks = localDetailTracks.toMutableList().apply {
+                    add(toIdx, removeAt(fromIdx))
+                }
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             }
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }
 
@@ -1932,11 +2051,25 @@ private fun LibraryDetailModal(
                         color = detailSubtitleInk
                     )
                 }
-                SonoraSortPill(
-                    listKey = listKey,
-                    currentOption = sortOption,
-                    onSelectOption = { onSetSort(listKey, it) }
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isCustomOrder) {
+                        IconButton(
+                            onClick = { viewModel.setPlaylistReorderUnlocked(!settings.playlistReorderUnlocked) },
+                            modifier = Modifier.testTag("detail_reorder_lock_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (settings.playlistReorderUnlocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                                contentDescription = if (settings.playlistReorderUnlocked) "Lock custom order" else "Unlock to drag reorder",
+                                tint = if (settings.playlistReorderUnlocked) MaterialTheme.colorScheme.primary else detailSubtitleInk
+                            )
+                        }
+                    }
+                    SonoraSortPill(
+                        listKey = listKey,
+                        currentOption = sortOption,
+                        onSelectOption = { onSetSort(listKey, it) }
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -1998,11 +2131,11 @@ private fun LibraryDetailModal(
                                             },
                                             onDragStopped = {
                                                 isDraggingDetail = false
+                                                val orderedFps = localDetailTracks.map { it.fingerprint }
                                                 if (playlistId != null) {
-                                                    viewModel.hub.reorderPlaylistTracks(
-                                                        playlistId,
-                                                        localDetailTracks.map { it.fingerprint }
-                                                    )
+                                                    viewModel.hub.reorderPlaylistTracks(playlistId, orderedFps)
+                                                } else {
+                                                    viewModel.saveCustomOrder(listKey, orderedFps)
                                                 }
                                             }
                                         )

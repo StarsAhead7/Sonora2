@@ -210,4 +210,88 @@ class SonoraMigration6To7AndBackupTest {
             db.close()
         }
     }
+
+    @Test
+    fun `ShareCardRenderer renderQuoteCard draws real non-square cover bitmap without distortion`() {
+        val cover = android.graphics.Bitmap.createBitmap(200, 100, android.graphics.Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.RED)
+        }
+        val landscapeBounds = com.example.core.companion.ShareCardRenderer.computeCenterCropBounds(200, 100)
+        assertEquals(listOf(50, 0, 150, 100), landscapeBounds)
+        val portraitBounds = com.example.core.companion.ShareCardRenderer.computeCenterCropBounds(100, 200)
+        assertEquals(listOf(0, 50, 100, 150), portraitBounds)
+
+        val card = com.example.core.companion.ShareCardRenderer.renderQuoteCard(
+            title = "Test Song",
+            artist = "Test Artist",
+            quote = "A memorable line",
+            coverBitmap = cover,
+            accentColorInt = android.graphics.Color.BLUE
+        )
+        assertEquals(1080, card.width)
+        assertEquals(1350, card.height)
+        assertEquals(android.graphics.Bitmap.Config.ARGB_8888, card.config)
+        cover.recycle()
+        card.recycle()
+    }
+
+    @Test
+    fun `list_custom_order persists non-playlist order and appends newly added tracks`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = SonoraDatabase.buildInMemory(context)
+        try {
+            val key = com.example.core.library.sorting.SortListKeys.LIKED
+            db.v7FeaturesDao().upsertCustomOrder(
+                listOf(
+                    ListCustomOrderEntity(key, "fp_c", 0),
+                    ListCustomOrderEntity(key, "fp_a", 1)
+                )
+            )
+            val savedKeys = db.v7FeaturesDao().observeCustomOrder(key).first().map { it.itemKey }
+            assertEquals(listOf("fp_c", "fp_a"), savedKeys)
+
+            fun mkTrack(id: Long, fp: String) = com.example.core.library.data.db.TrackEntity(
+                id = id,
+                contentUri = "content://media/$id",
+                mediaStoreId = id,
+                displayName = "$fp.flac",
+                title = fp,
+                artist = "Art",
+                albumArtist = "Art",
+                album = "Alb",
+                albumId = 1L,
+                genre = "Rock",
+                composer = "",
+                year = 2024,
+                trackNumber = id.toInt(),
+                discNumber = 1,
+                durationMs = 180_000L,
+                sizeBytes = 1000L,
+                mimeType = "audio/flac",
+                formatExtension = "flac",
+                bitrateKbps = 900,
+                sampleRateHz = 44100,
+                bitDepth = 16,
+                folderPath = "Music",
+                folderName = "Music",
+                filePath = "/Music/$fp.flac",
+                dateAddedEpochSec = 100L,
+                lastModifiedMs = 100L,
+                fingerprint = fp,
+                normalizedSearchText = fp
+            )
+
+            val sorted = com.example.core.library.sorting.SonoraSorter.sortTracks(
+                tracks = listOf(mkTrack(1, "fp_a"), mkTrack(2, "fp_new"), mkTrack(3, "fp_c")),
+                option = com.example.core.library.sorting.ListSortOption(
+                    com.example.core.library.sorting.SortField.CUSTOM,
+                    ascending = true
+                ),
+                customOrderKeys = savedKeys
+            )
+            assertEquals(listOf("fp_c", "fp_a", "fp_new"), sorted.map { it.fingerprint })
+        } finally {
+            db.close()
+        }
+    }
 }

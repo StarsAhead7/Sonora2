@@ -820,6 +820,16 @@ fun SonoraAppShell(
                                     )
                                 }
                                 is EntityPageTarget -> {
+                                    val entityKey = when (key.kind) {
+                                        EntityKind.ALBUM -> SortListKeys.album(key.name)
+                                        EntityKind.ARTIST -> SortListKeys.artist(key.name)
+                                        EntityKind.GENRE -> SortListKeys.genre(key.name)
+                                        EntityKind.FOLDER -> SortListKeys.folder(key.name)
+                                        else -> "${key.kind.name.lowercase()}:${key.name.trim()}"
+                                    }
+                                    val entityCustomOrder by remember(entityKey) {
+                                        viewModel.observeCustomOrder(entityKey)
+                                    }.collectAsStateWithLifecycle(initialValue = emptyList())
                                     EntityDetailScreen(
                                         target = key,
                                         allTracks = allTracks,
@@ -877,30 +887,20 @@ fun SonoraAppShell(
                                             tagEditorSeedTracks = seed
                                             pushSubScreen(AppSubScreen.TAG_EDITOR)
                                         },
-                                        sortOption = settings.sortOptionFor(
-                                            when (key.kind) {
-                                                EntityKind.ALBUM -> SortListKeys.album(key.name)
-                                                EntityKind.ARTIST -> SortListKeys.artist(key.name)
-                                                EntityKind.GENRE -> SortListKeys.genre(key.name)
-                                                EntityKind.FOLDER -> SortListKeys.folder(key.name)
-                                                else -> "${key.kind.name.lowercase()}:${key.name.trim()}"
-                                            }
-                                        ),
+                                        sortOption = settings.sortOptionFor(entityKey),
                                         onSetSort = viewModel::setSortForList,
-                                        listMemory = viewModel.allListMemories.collectAsStateWithLifecycle().value[
-                                            when (key.kind) {
-                                                EntityKind.ALBUM -> SortListKeys.album(key.name)
-                                                EntityKind.ARTIST -> SortListKeys.artist(key.name)
-                                                EntityKind.GENRE -> SortListKeys.genre(key.name)
-                                                EntityKind.FOLDER -> SortListKeys.folder(key.name)
-                                                else -> "${key.kind.name.lowercase()}:${key.name.trim()}"
-                                            }
-                                        ],
+                                        listMemory = viewModel.allListMemories.collectAsStateWithLifecycle().value[entityKey],
                                         onPlayTracksWithContext = { list, idx, ctx, startMs ->
                                             viewModel.playFromList(list, idx, contextKey = ctx, startPositionMs = startMs)
                                         },
                                         onRateTracksBatch = { list, halfStars ->
                                             viewModel.setRatingHalfStarsBatch(list.map { it.fingerprint }, halfStars)
+                                        },
+                                        customOrderKeys = entityCustomOrder,
+                                        onSaveCustomOrder = viewModel::saveCustomOrder,
+                                        isReorderUnlocked = settings.playlistReorderUnlocked,
+                                        onToggleReorderLock = {
+                                            viewModel.setPlaylistReorderUnlocked(!settings.playlistReorderUnlocked)
                                         }
                                     )
                                 }

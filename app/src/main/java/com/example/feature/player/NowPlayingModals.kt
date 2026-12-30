@@ -1,8 +1,10 @@
 package com.example.feature.player
 
+import android.graphics.Bitmap
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -79,6 +81,7 @@ import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Slider
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import coil3.compose.AsyncImage
@@ -99,7 +102,10 @@ import com.example.core.library.data.db.TagEntity
 import com.example.core.library.data.db.TrackPlayStatsSummary
 import com.example.core.library.tags.TagLibHelper
 import com.example.core.library.tags.TagLibSongDetails
+import com.example.core.ui.LocalArtworkCacheMap
 import com.example.core.ui.formatDuration
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -479,7 +485,24 @@ fun OrganizeTrackSheet(
     var loopSpeed by remember { mutableStateOf(1.0f) }
     var showQuoteDialog by remember { mutableStateOf(false) }
     var quoteText by remember { mutableStateOf(lyricSnippet?.takeIf { it.isNotBlank() } ?: notes.firstOrNull()?.body.orEmpty()) }
+    var quoteCoverBitmap by remember(item.trackId) { mutableStateOf<Bitmap?>(null) }
+    val artworkCacheEntry = LocalArtworkCacheMap.current[item.trackId]
     val accentArgb = MaterialTheme.colorScheme.primary.toArgb()
+
+    LaunchedEffect(showQuoteDialog, item.trackId, artworkCacheEntry?.coverPath, artworkCacheEntry?.thumbPath) {
+        if (showQuoteDialog) {
+            quoteCoverBitmap = withContext(Dispatchers.IO) {
+                ShareCardRenderer.loadTrackCoverBitmap(
+                    context = context,
+                    coverPath = artworkCacheEntry?.coverPath,
+                    thumbPath = artworkCacheEntry?.thumbPath,
+                    contentUri = item.contentUri,
+                    filePath = item.filePath,
+                    maxDim = 640
+                )
+            }
+        }
+    }
 
     val pickPhotoLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -867,6 +890,49 @@ fun OrganizeTrackSheet(
             ) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Share quote card", style = MaterialTheme.typography.titleLarge)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val previewBmp = quoteCoverBitmap
+                        if (previewBmp != null) {
+                            Image(
+                                bitmap = previewBmp.asImageBitmap(),
+                                contentDescription = item.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(56.dp).clip(RoundedCornerShape(14.dp))
+                            )
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(56.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Rounded.FormatQuote,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = item.artist,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = quoteText,
                         onValueChange = { quoteText = it },
@@ -883,7 +949,7 @@ fun OrganizeTrackSheet(
                                 title = item.title,
                                 artist = item.artist,
                                 quote = quoteText.ifBlank { item.title },
-                                coverBitmap = null,
+                                coverBitmap = quoteCoverBitmap,
                                 accentColorInt = accentArgb
                             )
                             ShareCardRenderer.shareBitmapAsPng(

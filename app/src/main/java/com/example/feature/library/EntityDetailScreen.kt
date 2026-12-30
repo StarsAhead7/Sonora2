@@ -39,10 +39,13 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
@@ -63,6 +66,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -124,6 +128,8 @@ import com.example.core.ui.pickWeightedSurpriseIndex
 import com.example.core.ui.rememberFabVisibleOnScroll
 import com.example.core.ui.shareTracks
 import kotlinx.coroutines.launch
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 
 enum class EntityKind(val label: String) {
     ARTIST("Artist"),
@@ -184,7 +190,11 @@ fun EntityDetailScreen(
     onSetSort: ((String, ListSortOption) -> Unit)? = null,
     listMemory: ListPlaybackMemoryEntity? = null,
     onPlayTracksWithContext: ((List<TrackEntity>, Int, String?, Long) -> Unit)? = null,
-    onRateTracksBatch: ((List<TrackEntity>, Int) -> Unit)? = null
+    onRateTracksBatch: ((List<TrackEntity>, Int) -> Unit)? = null,
+    customOrderKeys: List<String> = emptyList(),
+    onSaveCustomOrder: ((String, List<String>) -> Unit)? = null,
+    isReorderUnlocked: Boolean = true,
+    onToggleReorderLock: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -326,14 +336,37 @@ fun EntityDetailScreen(
         }
     }
 
-    val sortedTracks = remember(matchedTracks, effectiveSort, inlineSearchQuery) {
-        val sorted = SonoraSorter.sortTracks(matchedTracks, effectiveSort, personalStatesByFp)
+    val sortedTracks = remember(matchedTracks, effectiveSort, inlineSearchQuery, personalStatesByFp, customOrderKeys) {
+        val sorted = SonoraSorter.sortTracks(matchedTracks, effectiveSort, personalStatesByFp, customOrderKeys)
         val q = inlineSearchQuery.trim().lowercase()
         if (q.isEmpty()) sorted
         else sorted.filter {
             it.title.lowercase().contains(q) ||
                 it.artist.lowercase().contains(q) ||
                 it.album.lowercase().contains(q)
+        }
+    }
+    val haptic = LocalHapticFeedback.current
+    val isCustomOrder = effectiveSort.field == SortField.CUSTOM && onSaveCustomOrder != null
+    val canReorder = isCustomOrder && isReorderUnlocked && inlineSearchQuery.isBlank() && selectedIds.isEmpty() && sortedTracks.size > 1
+    var localReorderTracks by remember(entityListKey) { mutableStateOf(sortedTracks) }
+    var isDraggingTrack by remember(entityListKey) { mutableStateOf(false) }
+    LaunchedEffect(sortedTracks, isDraggingTrack) {
+        if (!isDraggingTrack) {
+            localReorderTracks = sortedTracks
+        }
+    }
+    val displayedTracks = if (canReorder) localReorderTracks else sortedTracks
+    val reorderState = rememberReorderableLazyListState(listState) { from, to ->
+        if (canReorder) {
+            val fromIdx = localReorderTracks.indexOfFirst { "ent_tr_${it.id}" == from.key }
+            val toIdx = localReorderTracks.indexOfFirst { "ent_tr_${it.id}" == to.key }
+            if (fromIdx in localReorderTracks.indices && toIdx in localReorderTracks.indices && fromIdx != toIdx) {
+                localReorderTracks = localReorderTracks.toMutableList().apply {
+                    add(toIdx, removeAt(fromIdx))
+                }
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
         }
     }
 
@@ -865,11 +898,25 @@ fun EntityDetailScreen(
                                         color = cs.onSurfaceVariant
                                     )
                                 }
-                                SonoraSortPill(
-                                    listKey = entityListKey,
-                                    currentOption = effectiveSort,
-                                    onSelectOption = applySort
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (isCustomOrder && onToggleReorderLock != null) {
+                                        IconButton(
+                                            onClick = onToggleReorderLock,
+                                            modifier = Modifier.testTag("entity_reorder_lock")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isReorderUnlocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                                                contentDescription = if (isReorderUnlocked) "Lock custom order" else "Unlock to drag reorder",
+                                                tint = if (isReorderUnlocked) cs.primary else cs.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    SonoraSortPill(
+                                        listKey = entityListKey,
+                                        currentOption = effectiveSort,
+                                        onSelectOption = applySort
+                                    )
+                                }
                             }
                             listMemory?.let { mem ->
                                 val memTrack = matchedTracks.firstOrNull { it.fingerprint == mem.songFingerprint }
@@ -918,53 +965,127 @@ fun EntityDetailScreen(
                 }
             } else {
                 itemsIndexed(
-                    items = sortedTracks,
+                    items = displayedTracks,
                     key = { _, t -> "ent_tr_${t.id}" },
                     contentType = { _, _ -> "entity_track_row" }
                 ) { idx, track ->
                     val isSelected = track.id in selectedIds
                     val isFav = track.fingerprint in favoriteFps
-                    val isLast = idx == sortedTracks.lastIndex
+                    val isLast = idx == displayedTracks.lastIndex
                     val isAlbumRow = target.kind == EntityKind.ALBUM
 
-                    Surface(
-                        shape = if (isLast) RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp) else RectangleShape,
-                        color = if (isSelected) cs.secondaryContainer else cs.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            EntitySongRow(
-                                track = track,
-                                trackNumber = if (isAlbumRow) (track.trackNumber?.takeIf { it > 0 } ?: (idx + 1)) else null,
-                                isPlaying = track.id == currentTrackId,
-                                isSelected = isSelected,
-                                isFavorite = isFav,
-                                isSelectionMode = isSelectionMode,
-                                onClick = {
-                                    if (isSelectionMode) {
-                                        selectedIds = if (isSelected) selectedIds - track.id else selectedIds + track.id
-                                    } else {
-                                        playWithCtx(sortedTracks, idx, 0L)
+                    if (canReorder) {
+                        ReorderableItem(reorderState, key = "ent_tr_${track.id}") { isDragging ->
+                            Surface(
+                                shape = if (isLast) RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp) else RectangleShape,
+                                color = if (isDragging) cs.primaryContainer else cs.surfaceContainerLow,
+                                onClick = { playWithCtx(displayedTracks, idx, 0L) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(64.dp)
+                                            .padding(start = 6.dp, end = 20.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        IconButton(
+                                            onClick = {},
+                                            modifier = Modifier.draggableHandle(
+                                                onDragStarted = {
+                                                    isDraggingTrack = true
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                },
+                                                onDragStopped = {
+                                                    isDraggingTrack = false
+                                                    onSaveCustomOrder?.invoke(
+                                                        entityListKey,
+                                                        localReorderTracks.map { it.fingerprint }
+                                                    )
+                                                }
+                                            )
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DragHandle,
+                                                contentDescription = "Reorder ${track.title}",
+                                                tint = if (isDragging) cs.onPrimaryContainer else cs.onSurfaceVariant
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = track.title.ifBlank { track.displayName },
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = if (isDragging) cs.onPrimaryContainer else cs.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = track.artist.ifBlank { "Unknown artist" },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (isDragging) cs.onPrimaryContainer.copy(alpha = 0.8f) else cs.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = formatDuration(track.durationMs),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = SonoraMonoFont),
+                                            color = if (isDragging) cs.onPrimaryContainer.copy(alpha = 0.8f) else cs.onSurfaceVariant
+                                        )
                                     }
-                                },
-                                onLongClick = {
-                                    selectedIds = if (isSelected) selectedIds - track.id else selectedIds + track.id
-                                },
-                                onPlayNext = onPlayNext?.let { fn -> { fn(track) } },
-                                onAddToQueue = onAddToQueue?.let { fn -> { fn(track) } },
-                                onToggleFavorite = onToggleFavorite?.let { fn -> { fn(track) } },
-                                onEditTags = onOpenTagEditor?.let { fn -> { fn(listOf(track)) } }
-                            )
-                            if (!isLast) {
-                                HorizontalDivider(
-                                    color = cs.outlineVariant.copy(alpha = 0.25f),
-                                    modifier = Modifier.padding(
-                                        start = if (isAlbumRow) 64.dp else 80.dp,
-                                        end = 24.dp
-                                    )
+                                    if (!isLast) {
+                                        HorizontalDivider(
+                                            color = cs.outlineVariant.copy(alpha = 0.25f),
+                                            modifier = Modifier.padding(start = 60.dp, end = 24.dp)
+                                        )
+                                    } else {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = if (isLast) RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp) else RectangleShape,
+                            color = if (isSelected) cs.secondaryContainer else cs.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                EntitySongRow(
+                                    track = track,
+                                    trackNumber = if (isAlbumRow) (track.trackNumber?.takeIf { it > 0 } ?: (idx + 1)) else null,
+                                    isPlaying = track.id == currentTrackId,
+                                    isSelected = isSelected,
+                                    isFavorite = isFav,
+                                    isSelectionMode = isSelectionMode,
+                                    onClick = {
+                                        if (isSelectionMode) {
+                                            selectedIds = if (isSelected) selectedIds - track.id else selectedIds + track.id
+                                        } else {
+                                            playWithCtx(displayedTracks, idx, 0L)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        selectedIds = if (isSelected) selectedIds - track.id else selectedIds + track.id
+                                    },
+                                    onPlayNext = onPlayNext?.let { fn -> { fn(track) } },
+                                    onAddToQueue = onAddToQueue?.let { fn -> { fn(track) } },
+                                    onToggleFavorite = onToggleFavorite?.let { fn -> { fn(track) } },
+                                    onEditTags = onOpenTagEditor?.let { fn -> { fn(listOf(track)) } }
                                 )
-                            } else {
-                                Spacer(modifier = Modifier.height(10.dp))
+                                if (!isLast) {
+                                    HorizontalDivider(
+                                        color = cs.outlineVariant.copy(alpha = 0.25f),
+                                        modifier = Modifier.padding(
+                                            start = if (isAlbumRow) 64.dp else 80.dp,
+                                            end = 24.dp
+                                        )
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                }
                             }
                         }
                     }

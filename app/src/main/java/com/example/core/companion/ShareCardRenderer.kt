@@ -7,13 +7,17 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.util.Size
 import androidx.core.content.FileProvider
 import com.example.core.library.data.db.TrackPersonalStateEntity
 import java.io.File
@@ -84,11 +88,13 @@ object ShareCardRenderer {
         // Cover art card
         val artRect = RectF(96f, 110f, 416f, 430f)
         val artPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        if (coverBitmap != null) {
+        if (coverBitmap != null && coverBitmap.width > 0 && coverBitmap.height > 0) {
             val path = android.graphics.Path().apply { addRoundRect(artRect, 42f, 42f, android.graphics.Path.Direction.CW) }
+            val (left, top, right, bottom) = computeCenterCropBounds(coverBitmap.width, coverBitmap.height)
+            val srcRect = Rect(left, top, right, bottom)
             canvas.save()
             canvas.clipPath(path)
-            canvas.drawBitmap(coverBitmap, null, artRect, artPaint)
+            canvas.drawBitmap(coverBitmap, srcRect, artRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
             canvas.restore()
         } else {
             artPaint.color = accentColorInt
@@ -225,10 +231,69 @@ object ShareCardRenderer {
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             var sample = 1
             while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) sample *= 2
             BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
         }.getOrNull()
+    }
+
+    /**
+     * Loads a track's album cover from disk cache first, then MediaStore thumbnail (API 29+),
+     * then embedded audio metadata picture, sampled to [maxDim].
+     */
+    fun loadTrackCoverBitmap(
+        context: Context,
+        coverPath: String?,
+        thumbPath: String?,
+        contentUri: String?,
+        filePath: String?,
+        maxDim: Int = 640
+    ): Bitmap? {
+        decodeSampledBitmap(coverPath, maxDim)?.let { return it }
+        decodeSampledBitmap(thumbPath, maxDim)?.let { return it }
+
+        if (!contentUri.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val thumb = runCatching {
+                context.contentResolver.loadThumbnail(Uri.parse(contentUri), Size(maxDim, maxDim), null)
+            }.getOrNull()
+            if (thumb != null) return thumb
+        }
+
+        val mmr = MediaMetadataRetriever()
+        return try {
+            val setOk = when {
+                !contentUri.isNullOrBlank() -> runCatching {
+                    mmr.setDataSource(context, Uri.parse(contentUri))
+                }.isSuccess
+                !filePath.isNullOrBlank() -> runCatching {
+                    mmr.setDataSource(filePath)
+                }.isSuccess
+                else -> false
+            }
+            if (!setOk) return null
+            val bytes = mmr.embeddedPicture ?: return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) sample *= 2
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    /**
+     * Returns centered square crop bounds (left, top, right, bottom) so non-square covers
+     * never stretch inside the Quote Card's square artwork slot.
+     */
+    internal fun computeCenterCropBounds(width: Int, height: Int): List<Int> {
+        val side = minOf(width, height).coerceAtLeast(1)
+        val left = ((width - side) / 2).coerceAtLeast(0)
+        val top = ((height - side) / 2).coerceAtLeast(0)
+        return listOf(left, top, left + side, top + side)
     }
 
     private fun darken(color: Int, factor: Float): Int {
