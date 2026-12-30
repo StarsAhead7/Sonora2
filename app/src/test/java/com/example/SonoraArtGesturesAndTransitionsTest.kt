@@ -25,6 +25,7 @@ import com.example.core.designsystem.NowPlayingDesignId
 import com.example.core.designsystem.SonoraTheme
 import com.example.core.designsystem.ThemeConfig
 import com.example.core.designsystem.TrackTransitionId
+import com.example.core.ui.ArtworkDiskCache
 import com.example.core.ui.SonoraArtKey
 import com.example.core.ui.SonoraArtKeyer
 import com.example.feature.player.CoverFlipMode
@@ -33,6 +34,7 @@ import com.example.feature.player.LocalNowPlayingStageContext
 import com.example.feature.player.NowPlayingCallbacks
 import com.example.feature.player.NowPlayingDesignStage
 import com.example.feature.player.NowPlayingStageContext
+import com.example.feature.player.computeQueueIdentity
 import com.example.feature.player.resolveTrackTransition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -291,5 +293,80 @@ class SonoraArtGesturesAndTransitionsTest {
             composeRule.waitForIdle()
             composeRule.onAllNodesWithTag("np_gesture_artwork_box").onFirst().assertExists()
         }
+    }
+
+    @Test
+    fun preloadAndLayeredCoverProduceIdenticalMemoryCacheKeys() {
+        val keyer = SonoraArtKeyer()
+        val item = sampleItem(instanceId = 7L, trackId = 42L, title = "Cached Track")
+        val thumbSize = ArtworkDiskCache.THUMB_MAX_PX
+        val coverSize = ArtworkDiskCache.COVER_MAX_PX
+        val thumbOptions = Options(context = testContext(), size = Size(thumbSize, thumbSize))
+        val coverOptions = Options(context = testContext(), size = Size(coverSize, coverSize))
+
+        val preloadThumb = SonoraArtKey(
+            contentUri = item.contentUri,
+            filePath = item.filePath,
+            albumId = item.albumId,
+            maxPx = thumbSize,
+            songId = item.trackId,
+            lastModifiedMs = item.lastModifiedMs,
+            sizeBytes = item.sizeBytes,
+            skipThumbnailCache = false,
+            cachedPath = "/data/user/0/app/cache/thumb_42.webp"
+        )
+        val layeredThumb = SonoraArtKey(
+            contentUri = item.contentUri,
+            filePath = item.filePath,
+            albumId = item.albumId,
+            maxPx = thumbSize,
+            songId = item.trackId,
+            lastModifiedMs = item.lastModifiedMs,
+            sizeBytes = item.sizeBytes,
+            skipThumbnailCache = false,
+            cachedPath = null
+        )
+        assertEquals(keyer.key(preloadThumb, thumbOptions), keyer.key(layeredThumb, thumbOptions))
+
+        val preloadCover = SonoraArtKey(
+            contentUri = item.contentUri,
+            filePath = item.filePath,
+            albumId = item.albumId,
+            maxPx = coverSize,
+            songId = item.trackId,
+            lastModifiedMs = item.lastModifiedMs,
+            sizeBytes = item.sizeBytes,
+            skipThumbnailCache = true,
+            cachedPath = "/data/user/0/app/cache/cover_42.webp"
+        )
+        val layeredCover = SonoraArtKey(
+            contentUri = item.contentUri,
+            filePath = item.filePath,
+            albumId = item.albumId,
+            maxPx = coverSize,
+            songId = item.trackId,
+            lastModifiedMs = item.lastModifiedMs,
+            sizeBytes = item.sizeBytes,
+            skipThumbnailCache = true,
+            cachedPath = "/data/user/0/app/cache/cover_42_alt.webp"
+        )
+        assertEquals(keyer.key(preloadCover, coverOptions), keyer.key(layeredCover, coverOptions))
+        assertNotEquals(keyer.key(preloadThumb, thumbOptions), keyer.key(preloadCover, coverOptions))
+    }
+
+    @Test
+    fun computeQueueIdentityDetectsChangesBeyondFirstItem() {
+        val a = sampleItem(instanceId = 1L, trackId = 1L, title = "A")
+        val b = sampleItem(instanceId = 2L, trackId = 2L, title = "B")
+        val c = sampleItem(instanceId = 3L, trackId = 3L, title = "C")
+
+        val base = computeQueueIdentity(listOf(a, b))
+        val reordered = computeQueueIdentity(listOf(a, c))
+        val extended = computeQueueIdentity(listOf(a, b, c))
+        val same = computeQueueIdentity(listOf(a, b))
+
+        assertEquals(base, same)
+        assertNotEquals(base, reordered)
+        assertNotEquals(base, extended)
     }
 }

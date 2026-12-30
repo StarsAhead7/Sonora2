@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -301,22 +303,26 @@ fun SonoraAnimatedBackground(
     val themeJustChanged = prevIsDark != isDark
     SideEffect { prevIsDark = isDark }
     val animSpec = if (reduceMotion || themeJustChanged) snap<Color>() else tween<Color>(800)
-    val baseColor by animateColorAsState(targetBase, animSpec, label = "np_bg_base")
-    val c1 by animateColorAsState(targetC1, animSpec, label = "np_bg_c1")
-    val c2 by animateColorAsState(targetC2, animSpec, label = "np_bg_c2")
-    val c3 by animateColorAsState(targetC3, animSpec, label = "np_bg_c3")
-    val c4 by animateColorAsState(targetC4, animSpec, label = "np_bg_c4")
+    val baseColorState: State<Color> = animateColorAsState(targetBase, animSpec, label = "np_bg_base")
+    val c1State: State<Color> = animateColorAsState(targetC1, animSpec, label = "np_bg_c1")
+    val c2State: State<Color> = animateColorAsState(targetC2, animSpec, label = "np_bg_c2")
+    val c3State: State<Color> = animateColorAsState(targetC3, animSpec, label = "np_bg_c3")
+    val c4State: State<Color> = animateColorAsState(targetC4, animSpec, label = "np_bg_c4")
 
     val hasArt = !artUri.isNullOrBlank() || !artFilePath.isNullOrBlank() || (artAlbumId ?: 0L) > 0L
 
     when (style) {
         BackgroundStyleId.SOLID_TONAL -> {
-            Box(modifier = modifier.fillMaxSize().background(baseColor))
+            Box(modifier = modifier.fillMaxSize().drawBehind { drawRect(baseColorState.value) })
         }
 
         BackgroundStyleId.ARTWORK_GLOW -> {
             Canvas(modifier = modifier.fillMaxSize()) {
-                drawRect(baseColor)
+                drawRect(baseColorState.value)
+                val c1 = c1State.value
+                val c2 = c2State.value
+                val c3 = c3State.value
+                val c4 = c4State.value
                 val t = clockState.floatValue
                 val w = size.width
                 val h = size.height
@@ -356,7 +362,7 @@ fun SonoraAnimatedBackground(
         }
 
         BackgroundStyleId.BLURRED_ARTWORK -> {
-            Box(modifier = modifier.fillMaxSize().background(baseColor)) {
+            Box(modifier = modifier.fillMaxSize().drawBehind { drawRect(baseColorState.value) }) {
                 if (hasArt) {
                     SonoraArtwork(
                         contentUri = artUri,
@@ -383,80 +389,74 @@ fun SonoraAnimatedBackground(
                     )
                 } else {
                     Canvas(Modifier.fillMaxSize()) {
-                        drawRect(Brush.radialGradient(listOf(c1.copy(alpha = darkDim), baseColor)))
+                        drawRect(Brush.radialGradient(listOf(c1State.value.copy(alpha = darkDim), baseColorState.value)))
                     }
                 }
                 // Tonal scrim keeping contrast crisp in both dark & light modes
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                if (isDark) listOf(baseColor.copy(alpha = 0.56f), baseColor.copy(alpha = 0.72f), baseColor.copy(alpha = 0.86f))
-                                else listOf(baseColor.copy(alpha = 0.42f), baseColor.copy(alpha = 0.58f), baseColor.copy(alpha = 0.76f))
+                        .drawBehind {
+                            val baseColor = baseColorState.value
+                            drawRect(
+                                Brush.verticalGradient(
+                                    if (isDark) listOf(baseColor.copy(alpha = 0.56f), baseColor.copy(alpha = 0.72f), baseColor.copy(alpha = 0.86f))
+                                    else listOf(baseColor.copy(alpha = 0.42f), baseColor.copy(alpha = 0.58f), baseColor.copy(alpha = 0.76f))
+                                )
                             )
-                        )
+                        }
                 )
             }
         }
 
         BackgroundStyleId.FLUID_MESH -> {
-            val meshColors = remember(baseColor, c1, c2, c3, c4) {
-                arrayOf(
-                    c3, c1, c4,
-                    c2, baseColor, c1,
-                    baseColor, c4, c2
-                )
-            }
-            val t = if (canAnimate) clockState.floatValue else 0.5f
-            val points = arrayOf(
-                Offset(0f, 0f), Offset(0.5f + 0.12f * sin(t * 0.35f), 0f), Offset(1f, 0f),
-                Offset(0f, 0.5f + 0.10f * cos(t * 0.30f)),
-                Offset(0.5f + 0.18f * sin(t * 0.42f), 0.5f + 0.16f * cos(t * 0.38f)),
-                Offset(1f, 0.5f + 0.12f * sin(t * 0.28f + 1.2f)),
-                Offset(0f, 1f), Offset(0.5f + 0.14f * cos(t * 0.33f), 1f), Offset(1f, 1f)
-            )
             Box(modifier = modifier.fillMaxSize()) {
-                MeshGradient(
-                    width = 3,
-                    height = 3,
-                    points = points,
-                    colors = meshColors,
+                FluidMeshLayer(
+                    baseColorState = baseColorState,
+                    c1State = c1State,
+                    c2State = c2State,
+                    c3State = c3State,
+                    c4State = c4State,
+                    clockState = clockState,
+                    canAnimate = canAnimate,
                     modifier = Modifier.fillMaxSize()
                 )
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(baseColor.copy(alpha = if (isDark) 0.45f else 0.22f))
+                        .drawBehind {
+                            drawRect(baseColorState.value.copy(alpha = if (isDark) 0.45f else 0.22f))
+                        }
                 )
             }
         }
 
         BackgroundStyleId.AURORA -> {
-            val skyBase = if (isDark) SonoraColorEngine.toneColor(palette.dominant, 6f, 0.30f) else baseColor
+            val skyBase = if (isDark) SonoraColorEngine.toneColor(palette.dominant, 6f, 0.30f) else targetBase
             val shader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 remember { runCatching { RuntimeShader(AURORA_AGSL_SHADER) }.getOrNull() }
             } else null
 
             if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 Canvas(modifier = modifier.fillMaxSize()) {
+                    val baseCol = if (isDark) skyBase else baseColorState.value
                     shader.setFloatUniform("uRes", size.width, size.height)
                     shader.setFloatUniform("uTime", clockState.floatValue)
                     shader.setFloatUniform("uIntensity", effectiveIntensity)
-                    shader.setColorUniform("uBase", skyBase.toArgb())
-                    shader.setColorUniform("uRibbon1", c1.toArgb())
-                    shader.setColorUniform("uRibbon2", c2.toArgb())
-                    shader.setColorUniform("uRibbon3", c3.toArgb())
+                    shader.setColorUniform("uBase", baseCol.toArgb())
+                    shader.setColorUniform("uRibbon1", c1State.value.toArgb())
+                    shader.setColorUniform("uRibbon2", c2State.value.toArgb())
+                    shader.setColorUniform("uRibbon3", c3State.value.toArgb())
                     drawRect(ShaderBrush(shader))
                 }
             } else {
                 val path = remember { Path() }
                 Canvas(modifier = modifier.fillMaxSize()) {
-                    drawRect(skyBase)
+                    drawRect(if (isDark) skyBase else baseColorState.value)
                     val w = size.width
                     val h = size.height
                     val t = clockState.floatValue
-                    listOf(Triple(0.28f, c1, 0f), Triple(0.45f, c2, 1.9f), Triple(0.62f, c3, 3.7f)).forEach { (yFrac, col, off) ->
+                    listOf(Triple(0.28f, c1State.value, 0f), Triple(0.45f, c2State.value, 1.9f), Triple(0.62f, c3State.value, 3.7f)).forEach { (yFrac, col, off) ->
                         path.reset()
                         val midY = h * yFrac
                         path.moveTo(0f, midY)
@@ -485,7 +485,7 @@ fun SonoraAnimatedBackground(
             val warpShader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 remember { runCatching { RuntimeShader(LIQUID_WARP_AGSL_SHADER) }.getOrNull() }
             } else null
-            Box(modifier = modifier.fillMaxSize().background(baseColor)) {
+            Box(modifier = modifier.fillMaxSize().drawBehind { drawRect(baseColorState.value) }) {
                 val layerMod = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -526,69 +526,53 @@ fun SonoraAnimatedBackground(
                     )
                 } else {
                     Canvas(layerMod) {
-                        drawRect(Brush.sweepGradient(listOf(c1, c2, c3, c4, c1)))
+                        val c1 = c1State.value
+                        drawRect(Brush.sweepGradient(listOf(c1, c2State.value, c3State.value, c4State.value, c1)))
                     }
                 }
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(baseColor.copy(alpha = if (isDark) 0.56f else 0.44f))
+                        .drawBehind {
+                            drawRect(baseColorState.value.copy(alpha = if (isDark) 0.56f else 0.44f))
+                        }
                 )
             }
         }
 
         BackgroundStyleId.FROSTED_GLASS -> {
             val hazeState = remember { HazeState() }
-            Box(modifier = modifier.fillMaxSize().background(baseColor)) {
+            Box(modifier = modifier.fillMaxSize().drawBehind { drawRect(baseColorState.value) }) {
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
                         .then(if (tokens.canBlur) Modifier.hazeSource(state = hazeState) else Modifier)
                 ) {
-                    drawRect(baseColor)
+                    drawRect(baseColorState.value)
                     val w = size.width
                     val h = size.height
                     val t = clockState.floatValue
-                    drawCircle(c1.copy(alpha = 0.85f * darkDim), radius = w * 0.44f, center = Offset(w * (0.28f + 0.16f * sin(t * 0.3f)), h * (0.26f + 0.14f * cos(t * 0.22f))))
-                    drawCircle(c2.copy(alpha = 0.80f * darkDim), radius = w * 0.38f, center = Offset(w * (0.76f + 0.14f * cos(t * 0.26f)), h * (0.58f + 0.16f * sin(t * 0.20f))))
-                    drawCircle(c3.copy(alpha = 0.78f * darkDim), radius = w * 0.34f, center = Offset(w * (0.35f + 0.20f * sin(t * 0.19f + 2f)), h * (0.82f + 0.10f * cos(t * 0.25f))))
+                    drawCircle(c1State.value.copy(alpha = 0.85f * darkDim), radius = w * 0.44f, center = Offset(w * (0.28f + 0.16f * sin(t * 0.3f)), h * (0.26f + 0.14f * cos(t * 0.22f))))
+                    drawCircle(c2State.value.copy(alpha = 0.80f * darkDim), radius = w * 0.38f, center = Offset(w * (0.76f + 0.14f * cos(t * 0.26f)), h * (0.58f + 0.16f * sin(t * 0.20f))))
+                    drawCircle(c3State.value.copy(alpha = 0.78f * darkDim), radius = w * 0.34f, center = Offset(w * (0.35f + 0.20f * sin(t * 0.19f + 2f)), h * (0.82f + 0.10f * cos(t * 0.25f))))
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (tokens.canBlur) {
-                                Modifier.hazeEffect(
-                                    state = hazeState,
-                                    style = HazeDefaults.style(
-                                        backgroundColor = baseColor.copy(alpha = 0.26f),
-                                        blurRadius = 38.dp
-                                    )
-                                )
-                            } else {
-                                Modifier.background(baseColor.copy(alpha = 0.46f))
-                            }
-                        )
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (isDark) 0.08f else 0.22f),
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = if (isDark) 0.18f else 0.04f)
-                                )
-                            )
-                        )
+                FrostedGlassOverlay(
+                    canBlur = tokens.canBlur,
+                    hazeState = hazeState,
+                    baseColorState = baseColorState,
+                    isDark = isDark,
+                    modifier = Modifier.fillMaxSize()
                 )
             }
         }
 
         BackgroundStyleId.BOKEH_LIGHTS -> {
             Canvas(modifier = modifier.fillMaxSize()) {
-                drawRect(baseColor)
+                drawRect(baseColorState.value)
                 val w = size.width
                 val h = size.height
                 val t = clockState.floatValue
-                val colors = listOf(c1, c2, c3, c4)
+                val colors = listOf(c1State.value, c2State.value, c3State.value, c4State.value)
                 BokehLayerSeeds.forEachIndexed { i, seed ->
                     val layer = seed[3].toInt()
                     val speedMul = 0.10f + layer * 0.09f
@@ -617,6 +601,10 @@ fun SonoraAnimatedBackground(
 
         BackgroundStyleId.PARTICLE_DUST -> {
             Canvas(modifier = modifier.fillMaxSize()) {
+                val baseColor = baseColorState.value
+                val c1 = c1State.value
+                val c2 = c2State.value
+                val c3 = c3State.value
                 drawRect(
                     Brush.verticalGradient(
                         listOf(
@@ -653,7 +641,7 @@ fun SonoraAnimatedBackground(
         BackgroundStyleId.AUDIO_WAVES -> {
             val path = remember { Path() }
             Canvas(modifier = modifier.fillMaxSize()) {
-                drawRect(baseColor)
+                drawRect(baseColorState.value)
                 val w = size.width
                 val h = size.height
                 val t = clockState.floatValue
@@ -662,9 +650,9 @@ fun SonoraAnimatedBackground(
                 val swell = (maxOf(bass, fallbackEnergy) * 0.14f + 0.03f) * (0.6f + clampedIntensity * 0.8f)
 
                 listOf(
-                    Triple(0.66f, c3.copy(alpha = 0.42f * darkDim), 0.0f),
-                    Triple(0.74f, c1.copy(alpha = 0.52f * darkDim), 1.8f),
-                    Triple(0.83f, c2.copy(alpha = 0.58f * darkDim), 3.2f)
+                    Triple(0.66f, c3State.value.copy(alpha = 0.42f * darkDim), 0.0f),
+                    Triple(0.74f, c1State.value.copy(alpha = 0.52f * darkDim), 1.8f),
+                    Triple(0.83f, c2State.value.copy(alpha = 0.58f * darkDim), 3.2f)
                 ).forEachIndexed { idx, (yBase, col, off) ->
                     path.reset()
                     val basePx = h * yBase
@@ -687,7 +675,9 @@ fun SonoraAnimatedBackground(
 
         BackgroundStyleId.SPOTLIGHT -> {
             Canvas(modifier = modifier.fillMaxSize()) {
-                val edgeBase = if (isDark) SonoraColorEngine.toneColor(palette.dominant, 6f, 0.25f) else baseColor
+                val edgeBase = if (isDark) SonoraColorEngine.toneColor(palette.dominant, 6f, 0.25f) else baseColorState.value
+                val c1 = c1State.value
+                val c2 = c2State.value
                 drawRect(edgeBase)
                 val w = size.width
                 val h = size.height
@@ -718,7 +708,7 @@ fun SonoraAnimatedBackground(
 
         BackgroundStyleId.TILT_PARALLAX -> {
             val tilt = rememberTiltOffset(enabled = active && isStarted && !reduceMotion)
-            Box(modifier = modifier.fillMaxSize().background(baseColor)) {
+            Box(modifier = modifier.fillMaxSize().drawBehind { drawRect(baseColorState.value) }) {
                 val layers = listOf(Triple(1.22f, -26f, 0.42f), Triple(1.16f, 18f, 0.32f), Triple(1.28f, 36f, 0.24f))
                 layers.forEachIndexed { idx, (scaleVal, travel, alphaVal) ->
                     if (hasArt) {
@@ -753,7 +743,7 @@ fun SonoraAnimatedBackground(
                                 }
                         ) {
                             drawCircle(
-                                color = listOf(c1, c2, c3)[idx].copy(alpha = alphaVal),
+                                color = listOf(c1State.value, c2State.value, c3State.value)[idx].copy(alpha = alphaVal),
                                 radius = size.width * 0.55f,
                                 center = Offset(size.width * (0.3f + idx * 0.2f), size.height * (0.3f + idx * 0.18f))
                             )
@@ -763,7 +753,9 @@ fun SonoraAnimatedBackground(
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(baseColor.copy(alpha = if (isDark) 0.46f else 0.56f))
+                        .drawBehind {
+                            drawRect(baseColorState.value.copy(alpha = if (isDark) 0.46f else 0.56f))
+                        }
                 )
             }
         }
@@ -778,14 +770,16 @@ fun SonoraAnimatedBackground(
                     shader.setFloatUniform("uRes", size.width, size.height)
                     shader.setFloatUniform("uTime", clockState.floatValue)
                     shader.setFloatUniform("uIntensity", effectiveIntensity)
-                    shader.setColorUniform("uBase", baseColor.toArgb())
-                    shader.setColorUniform("uColorA", c1.toArgb())
-                    shader.setColorUniform("uColorB", c2.toArgb())
+                    shader.setColorUniform("uBase", baseColorState.value.toArgb())
+                    shader.setColorUniform("uColorA", c1State.value.toArgb())
+                    shader.setColorUniform("uColorB", c2State.value.toArgb())
                     drawRect(ShaderBrush(shader))
                 }
             } else {
                 Canvas(modifier = modifier.fillMaxSize()) {
-                    drawRect(baseColor)
+                    drawRect(baseColorState.value)
+                    val c1 = c1State.value
+                    val c2 = c2State.value
                     val w = size.width
                     val h = size.height
                     val t = clockState.floatValue
@@ -811,6 +805,81 @@ fun SonoraAnimatedBackground(
             }
         }
     }
+}
+
+@Composable
+private fun FluidMeshLayer(
+    baseColorState: State<Color>,
+    c1State: State<Color>,
+    c2State: State<Color>,
+    c3State: State<Color>,
+    c4State: State<Color>,
+    clockState: State<Float>,
+    canAnimate: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val baseColor = baseColorState.value
+    val c1 = c1State.value
+    val c2 = c2State.value
+    val c3 = c3State.value
+    val c4 = c4State.value
+    val meshColors = remember(baseColor, c1, c2, c3, c4) {
+        arrayOf(
+            c3, c1, c4,
+            c2, baseColor, c1,
+            baseColor, c4, c2
+        )
+    }
+    val t = if (canAnimate) clockState.value else 0.5f
+    val points = arrayOf(
+        Offset(0f, 0f), Offset(0.5f + 0.12f * sin(t * 0.35f), 0f), Offset(1f, 0f),
+        Offset(0f, 0.5f + 0.10f * cos(t * 0.30f)),
+        Offset(0.5f + 0.18f * sin(t * 0.42f), 0.5f + 0.16f * cos(t * 0.38f)),
+        Offset(1f, 0.5f + 0.12f * sin(t * 0.28f + 1.2f)),
+        Offset(0f, 1f), Offset(0.5f + 0.14f * cos(t * 0.33f), 1f), Offset(1f, 1f)
+    )
+    MeshGradient(
+        width = 3,
+        height = 3,
+        points = points,
+        colors = meshColors,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun FrostedGlassOverlay(
+    canBlur: Boolean,
+    hazeState: HazeState,
+    baseColorState: State<Color>,
+    isDark: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .then(
+                if (canBlur) {
+                    Modifier.hazeEffect(
+                        state = hazeState,
+                        style = HazeDefaults.style(
+                            backgroundColor = baseColorState.value.copy(alpha = 0.26f),
+                            blurRadius = 38.dp
+                        )
+                    )
+                } else {
+                    Modifier.drawBehind { drawRect(baseColorState.value.copy(alpha = 0.46f)) }
+                }
+            )
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        Color.White.copy(alpha = if (isDark) 0.08f else 0.22f),
+                        Color.Transparent,
+                        Color.Black.copy(alpha = if (isDark) 0.18f else 0.04f)
+                    )
+                )
+            )
+    )
 }
 
 /**

@@ -17,6 +17,7 @@ import com.example.core.library.data.db.SonoraDatabase
 import com.example.core.library.data.db.TrackEntity
 import com.example.core.library.data.db.TrackPersonalStateEntity
 import com.example.core.ui.AlbumArtResolver
+import com.example.core.ui.ArtworkDiskCache
 import com.example.core.ui.ArtworkPreloader
 import com.example.core.library.sorting.ListSortOption
 import com.example.core.library.sorting.SonoraSorter
@@ -285,15 +286,28 @@ class SonoraPlayerController(
                 }
             }
             // Wait briefly so ExoPlayer audio opening and UI color/cover transitions don't contend with bitmap decode.
-            kotlinx.coroutines.delay(280L)
+            kotlinx.coroutines.delay(450L)
             if (lastAccentKey == key) {
+                val startIdx = (idx - 2).coerceAtLeast(0)
+                val endIdx = (idx + 2).coerceAtMost(queue.lastIndex)
+                val neighborCacheMap = buildMap {
+                    val artDao = database.artCacheDao()
+                    for (i in startIdx..endIdx) {
+                        val songId = queue[i].trackId
+                        if (songId > 0L && !containsKey(songId)) {
+                            artDao.getByTrackId(songId)?.let { put(songId, it) }
+                        }
+                    }
+                }
                 ArtworkPreloader.preloadNeighbors(
                     context = context,
                     items = queue.map { Triple(it.contentUri, it.filePath, it.albumId) },
                     currentIndex = idx,
-                    nowPlayingPx = 720,
+                    nowPlayingPx = ArtworkDiskCache.COVER_MAX_PX,
                     songIds = queue.map { it.trackId },
                     modifiedTimes = queue.map { it.lastModifiedMs },
+                    sizeBytesList = queue.map { it.sizeBytes },
+                    cacheMap = neighborCacheMap,
                     fallbackAccent = if (palette.isFromArtwork) palette.vibrant else fallback
                 )
             }

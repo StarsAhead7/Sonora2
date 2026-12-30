@@ -52,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -192,7 +193,7 @@ fun SonoraPlayerOverlay(
     val config = tokens.themeConfig
 
     val cacheMap = LocalArtworkCacheMap.current
-    val queueIdentity = playback.queue.firstOrNull()?.instanceId ?: 0L
+    val queueIdentity = remember(playback.queue) { computeQueueIdentity(playback.queue) }
     var displayedPage by remember { mutableIntStateOf(playback.currentIndex) }
     var settledPage by remember { mutableIntStateOf(playback.currentIndex) }
     LaunchedEffect(queueIdentity, playback.queue.size, playback.currentIndex) {
@@ -203,7 +204,7 @@ fun SonoraPlayerOverlay(
                 settledPage = safeIdx
             } else if (settledPage != safeIdx) {
                 // Let the lightweight cover slide finish before updating the heavy full-screen background tint.
-                delay(320L)
+                delay(450L)
                 settledPage = safeIdx
             }
         }
@@ -555,20 +556,10 @@ fun SonoraPlayerOverlay(
                 trackBookmarks.map { (it.positionMs / dur).coerceIn(0f, 1f) }
             }
 
-            val stageContext = remember(
-                controlsEnabled,
-                bookmarkFractions,
-                coverFlipMode,
-                lyricSnippet,
-                trackGenre,
-                heartBurstCounter,
-                rippleCounter,
-                playback.queue,
-                playback.currentIndex,
-                displayedAccent,
-                coverEntranceScaleProvider,
-                controlsEntryProvider
-            ) {
+            val latestCoverEntranceScaleProvider by rememberUpdatedState(coverEntranceScaleProvider)
+            val latestControlsEntryProvider by rememberUpdatedState(controlsEntryProvider)
+
+            val stageContext = remember {
                 NowPlayingStageContext(
                     controlsEnabled = controlsEnabled,
                     bookmarkFractions = bookmarkFractions,
@@ -583,12 +574,24 @@ fun SonoraPlayerOverlay(
                     onSelectQueueIndex = { idx -> latestOnSelectQueueIndex(idx) },
                     onDisplayedPageChanged = { page -> displayedPage = page },
                     onSettledPageChanged = { page -> settledPage = page },
-                    coverEntranceScaleProvider = coverEntranceScaleProvider,
-                    controlsEntryProvider = controlsEntryProvider,
+                    coverEntranceScaleProvider = { latestCoverEntranceScaleProvider() },
+                    controlsEntryProvider = { latestControlsEntryProvider() },
                     onArtAction = { action -> latestOnArtAction(action) },
                     onSwipeNext = { latestOnNext() },
                     onSwipePrev = { latestOnPrevious() }
                 )
+            }
+            SideEffect {
+                stageContext.controlsEnabled = controlsEnabled
+                stageContext.bookmarkFractions = bookmarkFractions
+                stageContext.flipMode = coverFlipMode
+                stageContext.lyricSnippet = lyricSnippet
+                stageContext.genre = trackGenre
+                stageContext.heartBurstCounter = heartBurstCounter
+                stageContext.rippleCounter = rippleCounter
+                stageContext.queue = playback.queue
+                stageContext.currentQueueIndex = playback.currentIndex
+                stageContext.displayAccentColor = displayedAccent
             }
 
             CompositionLocalProvider(LocalNowPlayingStageContext provides stageContext) {

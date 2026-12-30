@@ -29,14 +29,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.palette.graphics.Palette
 import coil3.ImageLoader
@@ -114,8 +124,7 @@ class SonoraArtKeyer : Keyer<SonoraArtKey> {
             append(tier).append('|')
             append(req).append('|')
             append(if (data.skipThumbnailCache) 's' else 'n').append('|')
-            append(if (data.cacheOnly) 'c' else 'd').append('|')
-            append(data.cachedPath.orEmpty())
+            append(if (data.cacheOnly) 'c' else 'd')
         }
     }
 }
@@ -143,6 +152,7 @@ class SonoraArtFetcher(
             if (file.exists() && file.length() > 0L) {
                 val bmp = decodeFileDownsampled(file, targetPx)
                 if (bmp != null) {
+                    bmp.prepareToDraw()
                     return@withContext ImageFetchResult(
                         image = bmp.asImage(shareable = true),
                         isSampled = true,
@@ -162,6 +172,7 @@ class SonoraArtFetcher(
             if (candidate.exists() && candidate.length() > 0L) {
                 val bmp = decodeFileDownsampled(candidate, targetPx)
                 if (bmp != null) {
+                    bmp.prepareToDraw()
                     return@withContext ImageFetchResult(
                         image = bmp.asImage(shareable = true),
                         isSampled = true,
@@ -190,6 +201,7 @@ class SonoraArtFetcher(
             AlbumArtResolver.markMissing(cacheKey)
             return@withContext null
         }
+        bitmap.prepareToDraw()
         ImageFetchResult(
             image = bitmap.asImage(shareable = true),
             isSampled = true,
@@ -624,13 +636,16 @@ fun SonoraLayeredCover(
         } else null
     }
 
-    val boxModifier = modifier
-        .clip(shape)
-        .background(MaterialTheme.colorScheme.surfaceContainer)
+    val density = LocalDensity.current
+    val isGenericShape = remember(shape, density) {
+        shape.createOutline(androidx.compose.ui.geometry.Size(100f, 100f), LayoutDirection.Ltr, density) is Outline.Generic
+    }
+    val surfaceBg = MaterialTheme.colorScheme.surfaceContainer
+    val maskedModifier = modifier.sonoraCoverShapeMask(shape, isGenericShape)
 
     // Explicit known-artless song -> immediate placeholder, no decode work.
     if (resolvedCache != null && !resolvedCache.hasArt) {
-        Box(modifier = boxModifier, contentAlignment = Alignment.Center) {
+        Box(modifier = maskedModifier.background(surfaceBg), contentAlignment = Alignment.Center) {
             ArtworkPlaceholder(contentDescription = contentDescription, iconSize = iconSize)
         }
         return
@@ -664,7 +679,7 @@ fun SonoraLayeredCover(
     }
 
     if (!thumbKey.hasAnySource && !coverKey.hasAnySource) {
-        Box(modifier = boxModifier, contentAlignment = Alignment.Center) {
+        Box(modifier = maskedModifier.background(surfaceBg), contentAlignment = Alignment.Center) {
             ArtworkPlaceholder(contentDescription = contentDescription, iconSize = iconSize)
         }
         return
@@ -699,7 +714,9 @@ fun SonoraLayeredCover(
     val bothErrored = thumbState is AsyncImagePainter.State.Error &&
         coverState is AsyncImagePainter.State.Error
 
-    Box(modifier = boxModifier, contentAlignment = Alignment.Center) {
+    val anyReady = thumbReady || coverReady
+    val containerModifier = if (anyReady) maskedModifier else maskedModifier.background(surfaceBg)
+    Box(modifier = containerModifier, contentAlignment = Alignment.Center) {
         if (thumbReady && !coverReady) {
             Image(
                 painter = thumbPainter,
@@ -720,6 +737,36 @@ fun SonoraLayeredCover(
             ArtworkPlaceholder(contentDescription = contentDescription, iconSize = iconSize)
         }
     }
+}
+
+/**
+ * Uses hardware clipping for rectangle/rounded outlines and an anti-aliased inverse-path DstOut
+ * mask inside an inner offscreen layer for generic outlines (e.g., cookie/waist shapes).
+ */
+private fun Modifier.sonoraCoverShapeMask(shape: Shape, isGeneric: Boolean): Modifier {
+    if (!isGeneric) return this.clip(shape)
+    return this
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithCache {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val inversePath = if (outline is Outline.Generic) {
+                Path().apply {
+                    fillType = PathFillType.EvenOdd
+                    addRect(Rect(0f, 0f, size.width, size.height))
+                    addPath(outline.path)
+                }
+            } else null
+            onDrawWithContent {
+                drawContent()
+                if (inversePath != null) {
+                    drawPath(
+                        path = inversePath,
+                        color = Color.Black,
+                        blendMode = BlendMode.DstOut
+                    )
+                }
+            }
+        }
 }
 
 /**
