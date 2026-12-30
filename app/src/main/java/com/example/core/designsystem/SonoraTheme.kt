@@ -154,7 +154,7 @@ fun SonoraTheme(
     var lastIsDark by remember { mutableStateOf(isDark) }
     val themeJustChanged = lastIsDark != isDark
     SideEffect { lastIsDark = isDark }
-    val colorAnimSpec = if (effectiveReduceMotion || themeJustChanged) snap<Color>() else tween<Color>(360, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+    val colorAnimSpec = if (effectiveReduceMotion || themeJustChanged || SonoraPlayerVisibility.isFullScreen) snap<Color>() else tween<Color>(360, easing = androidx.compose.animation.core.FastOutSlowInEasing)
     val primary by animateColorAsState(targetScheme.primary, colorAnimSpec, label = "primary")
     val onPrimary by animateColorAsState(targetScheme.onPrimary, colorAnimSpec, label = "onPrimary")
     val primaryContainer by animateColorAsState(targetScheme.primaryContainer, colorAnimSpec, label = "primaryContainer")
@@ -284,3 +284,8 @@ fun SonoraTheme(
     albumArtAccent = albumArtAccent,
     content = content
 )
+
+/** Set while Now Playing is open, so accent changes apply once instead of animating the whole app. */
+object SonoraPlayerVisibility {
+    var isFullScreen by androidx.compose.runtime.mutableStateOf(false)
+}
