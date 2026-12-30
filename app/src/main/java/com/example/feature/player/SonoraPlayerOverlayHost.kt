@@ -370,7 +370,10 @@ fun SonoraPlayerOverlayHost(
         positionMsProvider = { positionMsState.value },
         durationMsProvider = { durationMsState.value },
         onScrollingChanged = { scrolling -> isPagerScrolling = scrolling },
-        onFullScreenVisibilityChanged = { visible -> isFullScreenVisible = visible }
+        onFullScreenVisibilityChanged = { visible ->
+            isFullScreenVisible = visible
+            com.example.core.designsystem.SonoraPlayerVisibility.isFullScreen = visible
+        }
     )
 }
 

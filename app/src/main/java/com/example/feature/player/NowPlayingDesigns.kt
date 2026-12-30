@@ -1,5 +1,7 @@
 package com.example.feature.player
 
+import kotlinx.coroutines.launch
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
@@ -816,253 +818,123 @@ private fun QueueCoverPager(
         return
     }
 
-    val safeCount = queue.size.coerceAtLeast(1)
-    val safeTarget = targetIndex.coerceIn(0, safeCount - 1)
-    val activeTransition = remember(configuredTransition, safeTarget) {
+    val safeTarget = targetIndex.coerceIn(0, queue.size - 1)
+    val targetItem = queue[safeTarget]
+    var current by remember { mutableStateOf(targetItem) }
+    var other by remember { mutableStateOf<QueueItem?>(null) }
+    var direction by remember { mutableStateOf(1f) }
+    var dragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableStateOf(0f) }
+    var stageWidth by remember { mutableStateOf(1f) }
+    val progress = remember { androidx.compose.animation.core.Animatable(1f) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val activeTransition = remember(configuredTransition, current.instanceId) {
         resolveTrackTransition(configuredTransition, safeTarget)
     }
-    val queueIdentity = remember(queue) { computeQueueIdentity(queue) }
-    val pagerState = rememberPagerState(
-        initialPage = safeTarget,
-        pageCount = { queue.size.coerceAtLeast(1) }
-    )
-    var lastQueueIdentity by remember { mutableStateOf(queueIdentity) }
-    var userDragged by remember { mutableStateOf(false) }
-    var programmaticScrollActive by remember { mutableStateOf(false) }
-    val latestTarget by rememberUpdatedState(safeTarget)
-    val latestQueueSize by rememberUpdatedState(queue.size)
+    val latestQueue by rememberUpdatedState(queue)
     val latestOnSelect by rememberUpdatedState(stageCtx.onSelectQueueIndex)
-    val latestOnDisplayed by rememberUpdatedState(stageCtx.onDisplayedPageChanged)
     val latestOnSettled by rememberUpdatedState(stageCtx.onSettledPageChanged)
     val latestOnScrolling by rememberUpdatedState(stageCtx.onScrollingChanged)
-    val latestActiveTransition by rememberUpdatedState(activeTransition)
-    val latestConfiguredTransition by rememberUpdatedState(configuredTransition)
-    val latestMotionTokens by rememberUpdatedState(motionTokens)
-    var diagSkipSeq by remember { mutableIntStateOf(0) }
 
-    // Report pager scroll state so non-essential track loads wait until sliding completes.
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.isScrollInProgress }
-            .distinctUntilChanged()
-            .collect { scrolling ->
-                latestOnScrolling(scrolling)
-            }
-    }
-
-    // Temporary 1-second frame duration & pageOffset sampler after each skip.
-    LaunchedEffect(diagSkipSeq, pagerState) {
-        val seq = diagSkipSeq
-        if (seq <= 0 || !com.example.core.debug.SonoraTransitionProbe.ENABLED) return@LaunchedEffect
-        val startNanos = android.os.SystemClock.elapsedRealtimeNanos()
-        var lastFrameNanos = 0L
-        var frames = 0
-        var jank16 = 0
-        var jank33 = 0
-        var maxFrameMs = 0.0
-        val endNanos = startNanos + com.example.core.debug.SonoraTransitionProbe.WINDOW_MS * 1_000_000L
+    suspend fun runTransition(from: Float, waitForLayout: Boolean) {
+        latestOnScrolling(true)
         try {
-            while (android.os.SystemClock.elapsedRealtimeNanos() <= endNanos) {
-                androidx.compose.runtime.withFrameNanos { frameNanos ->
-                    val dtMs = if (lastFrameNanos == 0L) 0.0 else (frameNanos - lastFrameNanos) / 1_000_000.0
-                    lastFrameNanos = frameNanos
-                    val tMs = (android.os.SystemClock.elapsedRealtimeNanos() - startNanos) / 1_000_000.0
-                    frames++
-                    if (dtMs > 16.7) jank16++
-                    if (dtMs > 33.3) jank33++
-                    if (dtMs > maxFrameMs) maxFrameMs = dtMs
-                    com.example.core.debug.SonoraTransitionProbe.logFrame(
-                        seq = seq,
-                        frameIndex = frames,
-                        dtMs = dtMs,
-                        tSinceSkipMs = tMs,
-                        currentPage = pagerState.currentPage,
-                        pageOffset = pagerState.currentPageOffsetFraction,
-                        isScrolling = pagerState.isScrollInProgress
-                    )
-                }
-            }
+            progress.snapTo(from)
+            // Let the incoming cover compose and draw before the clock starts.
+            if (waitForLayout) repeat(2) { androidx.compose.runtime.withFrameNanos { } }
+            progress.animateTo(1f, tween(380, easing = FastOutSlowInEasing))
+            other = null
+            latestOnSettled(latestQueue.indexOfFirst { it.instanceId == current.instanceId }.coerceAtLeast(0))
         } finally {
-            com.example.core.debug.SonoraTransitionProbe.logSkipSummary(
-                seq = seq,
-                frames = frames,
-                jank16 = jank16,
-                jank33 = jank33,
-                maxFrameMs = maxFrameMs
-            )
+            latestOnScrolling(false)
         }
     }
 
-    // Track whether the current scroll originated from a user drag.
-    LaunchedEffect(pagerState) {
-        pagerState.interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Start) {
-                userDragged = true
-            }
+    LaunchedEffect(targetItem.instanceId) {
+        if (current.instanceId == targetItem.instanceId) return@LaunchedEffect
+        val old = queue.indexOfFirst { it.instanceId == current.instanceId }
+        val last = queue.size - 1
+        direction = when {
+            old < 0 -> 1f
+            old == last && safeTarget == 0 -> 1f
+            old == 0 && safeTarget == last && last > 1 -> -1f
+            safeTarget > old -> 1f
+            else -> -1f
+        }
+        dragging = false
+        other = current
+        current = targetItem
+        if (reduceMotion) {
+            progress.snapTo(1f)
+            other = null
+            latestOnSettled(safeTarget)
+        } else {
+            runTransition(0f, waitForLayout = true)
         }
     }
 
-    // Keep title/artist/album/duration synchronized on user drags without leaking intermediate pages
-    // during programmatic scrolls.
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.currentPage }
-            .distinctUntilChanged()
-            .collect { page ->
-                if (!programmaticScrollActive && (page == latestTarget || userDragged)) {
-                    latestOnDisplayed(page)
-                }
-            }
-    }
-
-    // Commit user swipe fling to playback queue only after scroll settles, and always reset userDragged.
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.isScrollInProgress to pagerState.settledPage }
-            .distinctUntilChanged()
-            .collect { (inProgress, settled) ->
-                if (inProgress || programmaticScrollActive) return@collect
-                if (userDragged) {
-                    userDragged = false
-                    if (settled in 0 until latestQueueSize && settled != latestTarget) {
-                        latestOnDisplayed(settled)
-                        latestOnSettled(settled)
-                        latestOnSelect(settled)
+    val swipe = Modifier.pointerInput(Unit) {
+        detectHorizontalDragGestures(
+            onDragStart = { dragFraction = 0f; dragging = true; other = null },
+            onDragCancel = { dragging = false; dragFraction = 0f; other = null },
+            onDragEnd = {
+                val neighbor = other
+                if (neighbor != null && abs(dragFraction) > 0.22f) {
+                    val from = abs(dragFraction)
+                    direction = if (dragFraction > 0f) 1f else -1f
+                    other = current
+                    current = neighbor
+                    dragging = false
+                    val index = latestQueue.indexOfFirst { it.instanceId == neighbor.instanceId }
+                    if (index >= 0) latestOnSelect(index)
+                    scope.launch { runTransition(from, waitForLayout = false) }
+                } else {
+                    scope.launch {
+                        androidx.compose.animation.core.animate(dragFraction, 0f) { v, _ -> dragFraction = v }
+                        dragging = false
+                        other = null
                     }
-                } else if (settled == latestTarget) {
-                    latestOnSettled(settled)
                 }
+            },
+            onHorizontalDrag = { change, amount ->
+                change.consume()
+                var next = (dragFraction - amount / stageWidth).coerceIn(-1f, 1f)
+                val index = latestQueue.indexOfFirst { it.instanceId == current.instanceId }
+                val neighbor = latestQueue.getOrNull(index + if (next > 0f) 1 else -1)
+                if (neighbor == null) next = 0f
+                other = neighbor
+                dragFraction = next
             }
-    }
-
-    // Smooth programmatic Next/Prev transition that handles stuck fractional offsets and rapid presses.
-    LaunchedEffect(safeTarget, queueIdentity, queue.size, reduceMotion) {
-        val current = pagerState.currentPage
-        val offsetFraction = pagerState.currentPageOffsetFraction
-        val queueChanged = queueIdentity != lastQueueIdentity
-        lastQueueIdentity = queueIdentity
-        val needsMove = current != safeTarget || offsetFraction != 0f
-        if (!needsMove) return@LaunchedEffect
-
-        val resolvedStyle = latestActiveTransition
-        val configuredStyle = latestConfiguredTransition
-        val mt = latestMotionTokens
-        val seq = com.example.core.debug.SonoraTransitionProbe.onSkipStart(
-            reason = if (queueChanged) "queue_changed" else if (userDragged) "user_drag_sync" else "track_change",
-            fromIndex = current,
-            toIndex = safeTarget,
-            configured = configuredStyle,
-            resolved = resolvedStyle,
-            appReduceMotion = mt.appReduceMotion,
-            systemReduceMotion = mt.systemReduceMotion,
-            effectiveReduceMotion = mt.reduceMotion
         )
-        if (seq > 0) diagSkipSeq = seq
-        com.example.core.debug.SonoraTransitionProbe.onScrollEffectStart(seq, current, safeTarget, resolvedStyle)
-
-        userDragged = false
-        programmaticScrollActive = true
-        var completedNormally = false
-        try {
-            latestOnDisplayed(safeTarget)
-            val isWrapJump = safeCount > 2 &&
-                ((current == safeCount - 1 && safeTarget == 0) || (current == 0 && safeTarget == safeCount - 1))
-            if (reduceMotion || queueChanged || isWrapJump) {
-                pagerState.scrollToPage(safeTarget)
-                latestOnSettled(safeTarget)
-            } else {
-                val animSpec = when (resolvedStyle) {
-                    TrackTransitionId.SLIDE, TrackTransitionId.RANDOM ->
-                        tween<Float>(durationMillis = 380, easing = FastOutSlowInEasing)
-                    TrackTransitionId.CARD_TOSS ->
-                        spring<Float>(dampingRatio = 0.78f, stiffness = 400f)
-                    TrackTransitionId.DISSOLVE ->
-                        tween<Float>(durationMillis = 240, easing = FastOutSlowInEasing)
-                    TrackTransitionId.ZOOM_THROUGH ->
-                        tween<Float>(durationMillis = 250, easing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f))
-                    TrackTransitionId.CUBE ->
-                        tween<Float>(durationMillis = 270, easing = FastOutSlowInEasing)
-                    TrackTransitionId.FLIP ->
-                        tween<Float>(durationMillis = 280, easing = FastOutSlowInEasing)
-                    TrackTransitionId.VINYL_SWAP ->
-                        tween<Float>(durationMillis = 270, easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f))
-                    TrackTransitionId.SHAPE_MORPH ->
-                        tween<Float>(durationMillis = 250, easing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f))
-                }
-                val distance = abs(safeTarget - current)
-                if (distance > 2) {
-                    val adjacent = if (safeTarget > current) safeTarget - 1 else safeTarget + 1
-                    pagerState.scrollToPage(adjacent)
-                }
-                pagerState.animateScrollToPage(page = safeTarget, animationSpec = animSpec)
-                latestOnSettled(safeTarget)
-            }
-            completedNormally = true
-            com.example.core.debug.SonoraTransitionProbe.onScrollEffectEnd(
-                seq = seq,
-                toIndex = safeTarget,
-                settledPage = pagerState.settledPage,
-                pageOffset = pagerState.currentPageOffsetFraction
-            )
-        } catch (ce: kotlinx.coroutines.CancellationException) {
-            if (!completedNormally) {
-                com.example.core.debug.SonoraTransitionProbe.onScrollEffectCancel(
-                    seq = seq,
-                    toIndex = safeTarget,
-                    pageOffset = pagerState.currentPageOffsetFraction
-                )
-            }
-            throw ce
-        } finally {
-            programmaticScrollActive = false
-        }
     }
 
-    val flingBehavior = PagerDefaults.flingBehavior(
-        state = pagerState,
-        snapPositionalThreshold = 0.22f
-    )
-    val settledIndex by remember { derivedStateOf { pagerState.settledPage } }
-
-    HorizontalPager(
-        state = pagerState,
-        beyondViewportPageCount = 1,
-        flingBehavior = flingBehavior,
-        key = { idx -> queue.getOrNull(idx)?.instanceId ?: idx.toLong() },
-        userScrollEnabled = queue.size > 1,
-        modifier = modifier.fillMaxWidth()
-    ) { page ->
-        val artItem = queue.getOrNull(page) ?: fallbackItem
-        val isActivePage = page == settledIndex
-        // Only the settled page reads flip/lyric/genre/burst/ripple state so neighbors don't recompose mid-slide.
-        val effectiveFlip = if (isActivePage) stageCtx.flipMode else CoverFlipMode.NONE
-        val effectiveLyricSnippet = if (isActivePage) stageCtx.lyricSnippet else null
-        val effectiveGenre = if (isActivePage) stageCtx.genre else ""
-        val effectiveHeart = if (isActivePage) stageCtx.heartBurstCounter else 0
-        val effectiveRipple = if (isActivePage) stageCtx.rippleCounter else 0
-
-        Box(
-            modifier = if (sizeDp != null) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            // Outer layer uses GPU-matrix-only transforms with ModulateAlpha so per-frame fade/slide
-            // avoids extra saveLayers here (generic non-rounded shapes use a cached DstOut mask layer inside SonoraLayeredCover).
-            val coverMod = (if (sizeDp != null) Modifier.size(sizeDp.dp) else Modifier.fillMaxSize())
-                .graphicsLayer {
-                    compositingStrategy = CompositingStrategy.ModulateAlpha
-                    val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
-                        .coerceIn(-1f, 1f)
-                    val absOffset = abs(pageOffset)
-                    val entranceScale = stageCtx.coverEntranceScaleProvider()
-
-                    if (reduceMotion || absOffset < 0.001f) {
-                        scaleX = entranceScale
-                        scaleY = entranceScale
-                        alpha = 1f
-                        translationX = 0f
-                        translationY = 0f
-                        rotationZ = 0f
-                        rotationY = 0f
-                        return@graphicsLayer
-                    }
-
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .onSizeChanged { stageWidth = it.width.toFloat().coerceAtLeast(1f) }
+            .then(if (queue.size > 1) swipe else Modifier),
+        contentAlignment = Alignment.Center
+    ) {
+        val shownCurrent = if (current.instanceId == targetItem.instanceId) targetItem else current
+        for (artItem in listOfNotNull(other, shownCurrent)) {
+            androidx.compose.runtime.key(artItem.instanceId) {
+                val isCurrent = artItem.instanceId == current.instanceId
+                val coverMod = (if (sizeDp != null) Modifier.size(sizeDp.dp) else Modifier.fillMaxSize())
+                    .graphicsLayer {
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
+                        // 0 = centered, +1 = fully out to the left, -1 = fully out to the right.
+                        val pageOffset = when {
+                            dragging -> if (isCurrent) dragFraction else dragFraction - (if (dragFraction > 0f) 1f else -1f)
+                            isCurrent -> direction * (progress.value - 1f)
+                            else -> direction * progress.value
+                        }.coerceIn(-1f, 1f)
+                        val absOffset = abs(pageOffset)
+                        val entranceScale = stageCtx.coverEntranceScaleProvider()
+                        if (reduceMotion || absOffset < 0.001f) {
+                            scaleX = entranceScale
+                            scaleY = entranceScale
+                            return@graphicsLayer
+                        }
                     when (activeTransition) {
                         TrackTransitionId.SLIDE, TrackTransitionId.RANDOM -> {
                             val s = lerp(1f, 0.90f, absOffset) * entranceScale
@@ -1124,39 +996,41 @@ private fun QueueCoverPager(
                             alpha = lerp(1f, 0.58f, absOffset)
                         }
                         TrackTransitionId.DISSOLVE -> {
-                            translationX = pageOffset * size.width
+                            translationX = pageOffset * stageWidth
                             val s = lerp(1f, 1.05f, absOffset) * entranceScale
                             scaleX = s
                             scaleY = s
                             alpha = (1f - absOffset * 1.15f).coerceIn(0f, 1f)
                         }
                     }
-                }
-            GestureAwareArtworkBox(
-                item = artItem,
-                shape = shape,
-                flipMode = effectiveFlip,
-                lyricSnippet = effectiveLyricSnippet,
-                genre = effectiveGenre,
-                controlsEnabled = stageCtx.controlsEnabled,
-                onAction = stageCtx.onArtAction,
-                heartBurstCounter = effectiveHeart,
-                rippleCounter = effectiveRipple,
-                enableHorizontalSwipe = false,
-                modifier = coverMod
-            ) {
-                SonoraLayeredCover(
-                    contentUri = artItem.contentUri,
-                    filePath = artItem.filePath,
-                    albumId = artItem.albumId,
-                    contentDescription = artItem.title,
-                    songId = artItem.trackId,
-                    lastModifiedMs = artItem.lastModifiedMs,
-                    sizeBytes = artItem.sizeBytes,
+                        translationX += -pageOffset * stageWidth
+                    }
+                GestureAwareArtworkBox(
+                    item = artItem,
                     shape = shape,
-                    iconSize = if (sizeDp != null) 72.dp else 84.dp,
-                    modifier = Modifier.fillMaxSize()
-                )
+                    flipMode = if (isCurrent) stageCtx.flipMode else CoverFlipMode.NONE,
+                    lyricSnippet = if (isCurrent) stageCtx.lyricSnippet else null,
+                    genre = if (isCurrent) stageCtx.genre else "",
+                    controlsEnabled = stageCtx.controlsEnabled,
+                    onAction = stageCtx.onArtAction,
+                    heartBurstCounter = if (isCurrent) stageCtx.heartBurstCounter else 0,
+                    rippleCounter = if (isCurrent) stageCtx.rippleCounter else 0,
+                    enableHorizontalSwipe = false,
+                    modifier = coverMod
+                ) {
+                    SonoraLayeredCover(
+                        contentUri = artItem.contentUri,
+                        filePath = artItem.filePath,
+                        albumId = artItem.albumId,
+                        contentDescription = artItem.title,
+                        songId = artItem.trackId,
+                        lastModifiedMs = artItem.lastModifiedMs,
+                        sizeBytes = artItem.sizeBytes,
+                        shape = shape,
+                        iconSize = if (sizeDp != null) 72.dp else 84.dp,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
     }
@@ -1475,6 +1349,7 @@ private fun ExpressiveTitleBlock(
                     ),
                     color = onBg,
                     textAlign = TextAlign.Center,
+                    minLines = 2,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth()
