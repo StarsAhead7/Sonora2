@@ -175,12 +175,20 @@ fun SonoraPlayerOverlay(
     onAddToPlaylistCurrent: (QueueItem) -> Unit = {},
     onAddToPlaylistQueueItems: (List<QueueItem>) -> Unit = { items -> items.firstOrNull()?.let(onAddToPlaylistCurrent) },
     onDeleteCurrentTrack: (QueueItem) -> Unit = {},
-    onSelectNowPlayingDesign: (NowPlayingDesignId) -> Unit = {}
+    onSelectNowPlayingDesign: (NowPlayingDesignId) -> Unit = {},
+    positionMsProvider: (() -> Long)? = null,
+    durationMsProvider: (() -> Long)? = null,
+    onScrollingChanged: (Boolean) -> Unit = {},
+    onFullScreenVisibilityChanged: (Boolean) -> Unit = {}
 ) {
+    SideEffect {
+        com.example.core.debug.SonoraTransitionProbe.recordRecomposition("SonoraPlayerOverlay")
+    }
     val currentItem = playback.currentItem
     if (currentItem == null) {
         DisposableEffect(Unit) {
             onTransitionStateChanged({ 0f }, 1f)
+            onFullScreenVisibilityChanged(false)
             onDispose {}
         }
         return
@@ -356,7 +364,8 @@ fun SonoraPlayerOverlay(
                 coverFlipMode = if (coverFlipMode == CoverFlipMode.INFO) CoverFlipMode.NONE else CoverFlipMode.INFO
             }
             AlbumArtGestureAction.BOOKMARK_MOMENT -> {
-                onAddBookmark(playback.positionMs, "Moment at ${com.example.core.ui.formatDuration(playback.positionMs)}")
+                val pos = positionMsProvider?.invoke() ?: playback.positionMs
+                onAddBookmark(pos, "Moment at ${com.example.core.ui.formatDuration(pos)}")
                 gestureFeedback = "Bookmark saved"
             }
             AlbumArtGestureAction.AB_REPEAT -> {
@@ -444,6 +453,9 @@ fun SonoraPlayerOverlay(
         }
         val blockBehindTouches by remember {
             derivedStateOf { progressProvider() >= 0.80f }
+        }
+        LaunchedEffect(isFullScreenVisible) {
+            onFullScreenVisibilityChanged(isFullScreenVisible)
         }
 
         val cs = MaterialTheme.colorScheme
@@ -551,13 +563,16 @@ fun SonoraPlayerOverlay(
                 )
             }
 
-            val bookmarkFractions = remember(trackBookmarks, playback.durationMs) {
-                val dur = playback.durationMs.coerceAtLeast(1L).toFloat()
+            val bookmarkFractions = remember(trackBookmarks, currentItem.durationMs, playback.durationMs) {
+                val dur = (currentItem.durationMs.takeIf { it > 0L } ?: playback.durationMs).coerceAtLeast(1L).toFloat()
                 trackBookmarks.map { (it.positionMs / dur).coerceIn(0f, 1f) }
             }
 
             val latestCoverEntranceScaleProvider by rememberUpdatedState(coverEntranceScaleProvider)
             val latestControlsEntryProvider by rememberUpdatedState(controlsEntryProvider)
+            val latestOnScrollingChanged by rememberUpdatedState(onScrollingChanged)
+            val latestPosProvider by rememberUpdatedState(positionMsProvider)
+            val latestDurProvider by rememberUpdatedState(durationMsProvider)
 
             val stageContext = remember {
                 NowPlayingStageContext(
@@ -574,8 +589,11 @@ fun SonoraPlayerOverlay(
                     onSelectQueueIndex = { idx -> latestOnSelectQueueIndex(idx) },
                     onDisplayedPageChanged = { page -> displayedPage = page },
                     onSettledPageChanged = { page -> settledPage = page },
+                    onScrollingChanged = { scrolling -> latestOnScrollingChanged(scrolling) },
                     coverEntranceScaleProvider = { latestCoverEntranceScaleProvider() },
                     controlsEntryProvider = { latestControlsEntryProvider() },
+                    positionMsProvider = { latestPosProvider?.invoke() ?: playback.positionMs },
+                    durationMsProvider = { latestDurProvider?.invoke() ?: playback.durationMs },
                     onArtAction = { action -> latestOnArtAction(action) },
                     onSwipeNext = { latestOnNext() },
                     onSwipePrev = { latestOnPrevious() }
@@ -620,11 +638,6 @@ fun SonoraPlayerOverlay(
         }
 
         // MINI PLAYER BAR — sits at collapsed Y, fades out over the first 30% of opening and leaves composition once faded.
-        val progressFrac by animateFloatAsState(
-            targetValue = (playback.positionMs.toFloat() / playback.durationMs.coerceAtLeast(1L)).coerceIn(0f, 1f),
-            animationSpec = tween(180),
-            label = "mini_prog"
-        )
         if (miniVisible) {
         Box(
             modifier = Modifier
@@ -718,20 +731,14 @@ fun SonoraPlayerOverlay(
                 }
             }
 
-            Box(
+            MiniPlayerProgressBar(
+                positionMsProvider = positionMsProvider ?: { playback.positionMs },
+                durationMsProvider = durationMsProvider ?: { playback.durationMs },
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .height(3.dp)
-                    .background(cs.onSurface.copy(alpha = 0.08f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(progressFrac)
-                        .background(Brush.horizontalGradient(listOf(cs.primary, cs.tertiary)))
-                )
-            }
+            )
         }
         }
     }
@@ -802,9 +809,11 @@ fun SonoraPlayerOverlay(
     }
 
     if (showOrganizeSheet) {
+        val livePos = positionMsProvider?.invoke() ?: playback.positionMs
+        val liveDur = durationMsProvider?.invoke()?.takeIf { it > 0L } ?: playback.durationMs
         OrganizeTrackSheet(
             item = currentItem,
-            playback = playback,
+            playback = playback.copy(positionMs = livePos, durationMs = liveDur),
             rating = trackRating,
             bookmarks = trackBookmarks,
             allTags = allTags,
@@ -863,6 +872,36 @@ fun SonoraPlayerOverlay(
                 onSelectNowPlayingDesign(design)
             },
             onDismiss = { showDesignPickerSheet = false }
+        )
+    }
+}
+
+/**
+ * Leaf composable for the mini-player progress bar so 200ms position updates never recompose
+ * the mini player row, player overlay, or app shell.
+ */
+@Composable
+private fun MiniPlayerProgressBar(
+    positionMsProvider: () -> Long,
+    durationMsProvider: () -> Long,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    val pos = positionMsProvider()
+    val dur = durationMsProvider().coerceAtLeast(1L)
+    val progressFrac by animateFloatAsState(
+        targetValue = (pos.toFloat() / dur).coerceIn(0f, 1f),
+        animationSpec = tween(180),
+        label = "mini_prog"
+    )
+    Box(
+        modifier = modifier.background(cs.onSurface.copy(alpha = 0.08f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(progressFrac)
+                .background(Brush.horizontalGradient(listOf(cs.primary, cs.tertiary)))
         )
     }
 }

@@ -369,4 +369,49 @@ class SonoraArtGesturesAndTransitionsTest {
         assertNotEquals(base, reordered)
         assertNotEquals(base, extended)
     }
+
+    @Test
+    fun isSettledForCurrentTrackRejectsStaleOrMismatchedTrack() {
+        val oldItem = sampleItem(instanceId = 1L, trackId = 10L, title = "Old Song")
+        val newItem = sampleItem(instanceId = 2L, trackId = 20L, title = "New Song")
+
+        assertTrue(
+            com.example.feature.player.isSettledForCurrentTrack(
+                currentItem = newItem,
+                settledInstanceId = newItem.instanceId,
+                settledFingerprint = newItem.fingerprint
+            )
+        )
+        assertTrue(
+            !com.example.feature.player.isSettledForCurrentTrack(
+                currentItem = newItem,
+                settledInstanceId = oldItem.instanceId,
+                settledFingerprint = oldItem.fingerprint
+            )
+        )
+        assertTrue(
+            !com.example.feature.player.isSettledForCurrentTrack(
+                currentItem = newItem,
+                settledInstanceId = newItem.instanceId,
+                settledFingerprint = oldItem.fingerprint
+            )
+        )
+        assertTrue(
+            !com.example.feature.player.isSettledForCurrentTrack(
+                currentItem = null,
+                settledInstanceId = oldItem.instanceId,
+                settledFingerprint = oldItem.fingerprint
+            )
+        )
+    }
+
+    @Test
+    fun slideCubeFlipRoundTripThroughThemeConfigJson() {
+        for (style in listOf(TrackTransitionId.SLIDE, TrackTransitionId.CUBE, TrackTransitionId.FLIP)) {
+            val encoded = ThemeConfig(trackTransition = style, reduceMotion = false).toJson()
+            val decoded = ThemeConfig.fromJson(encoded)
+            assertEquals(style, decoded.trackTransition)
+            assertTrue(!decoded.reduceMotion)
+        }
+    }
 }

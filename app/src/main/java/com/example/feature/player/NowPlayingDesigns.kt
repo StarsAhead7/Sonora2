@@ -204,8 +204,11 @@ class NowPlayingStageContext(
     val onSelectQueueIndex: (Int) -> Unit = {},
     val onDisplayedPageChanged: (Int) -> Unit = {},
     val onSettledPageChanged: (Int) -> Unit = {},
+    val onScrollingChanged: (Boolean) -> Unit = {},
     val coverEntranceScaleProvider: () -> Float = { 1f },
     val controlsEntryProvider: () -> Float = { 1f },
+    val positionMsProvider: (() -> Long)? = null,
+    val durationMsProvider: (() -> Long)? = null,
     val onArtAction: (com.example.core.designsystem.AlbumArtGestureAction) -> Unit = {},
     val onSwipeNext: () -> Unit = {},
     val onSwipePrev: () -> Unit = {}
@@ -259,6 +262,9 @@ fun NowPlayingDesignStage(
     metaPreview: NowPlayingMetaPreview = NowPlayingMetaPreview(),
     hasLyrics: Boolean = false
 ) {
+    androidx.compose.runtime.SideEffect {
+        com.example.core.debug.SonoraTransitionProbe.recordRecomposition("NowPlayingDesignStage")
+    }
     val tokens = SonoraTheme.tokens
     val isDark = tokens.isDark
     val stageTint = remember(tokens.accentSeedColor, isDark, design) {
@@ -502,17 +508,25 @@ private fun SeekBarBlock(
     val isShowingActiveTrack = displayedItem == null ||
         activeItem == null ||
         displayedItem.instanceId == activeItem.instanceId
-    val dur = (if (isShowingActiveTrack) playback.durationMs else displayedItem.durationMs)
-        .coerceAtLeast(1L)
+    val dur = (if (isShowingActiveTrack) {
+        stageCtx.durationMsProvider?.invoke()?.takeIf { it > 0L } ?: playback.durationMs
+    } else {
+        displayedItem.durationMs
+    }).coerceAtLeast(1L)
+    val livePosMs = if (isShowingActiveTrack) {
+        stageCtx.positionMsProvider?.invoke() ?: playback.positionMs
+    } else {
+        0L
+    }
 
     // Clear pending seek target on track change or once player position catches up.
     LaunchedEffect(activeInstanceId) {
         pendingSeekTargetMs = null
         seeking = false
     }
-    LaunchedEffect(pendingSeekTargetMs, playback.positionMs) {
+    LaunchedEffect(pendingSeekTargetMs, livePosMs) {
         val target = pendingSeekTargetMs ?: return@LaunchedEffect
-        if (kotlin.math.abs(playback.positionMs - target) < 1200L) {
+        if (kotlin.math.abs(livePosMs - target) < 1200L) {
             pendingSeekTargetMs = null
         } else {
             kotlinx.coroutines.delay(1500L)
@@ -523,7 +537,7 @@ private fun SeekBarBlock(
     val effectivePosMs = when {
         !isShowingActiveTrack -> 0L
         pendingSeekTargetMs != null -> pendingSeekTargetMs!!
-        else -> playback.positionMs
+        else -> livePosMs
     }
     val value = if (seeking) frac else (effectivePosMs.toFloat() / dur).coerceIn(0f, 1f)
     val loopStart = if (isShowingActiveTrack) playback.loopStartMs?.let { (it.toFloat() / dur).coerceIn(0f, 1f) } else null
@@ -754,11 +768,15 @@ private fun QueueCoverPager(
     shape: Shape,
     modifier: Modifier = Modifier
 ) {
+    androidx.compose.runtime.SideEffect {
+        com.example.core.debug.SonoraTransitionProbe.recordRecomposition("QueueCoverPager")
+    }
     val stageCtx = LocalNowPlayingStageContext.current
     val queue = stageCtx.queue
     val targetIndex = stageCtx.currentQueueIndex
     val configuredTransition = SonoraTheme.tokens.themeConfig.trackTransition
-    val reduceMotion = SonoraTheme.tokens.motion.reduceMotion
+    val motionTokens = SonoraTheme.tokens.motion
+    val reduceMotion = motionTokens.reduceMotion
 
     if (queue.isEmpty()) {
         val coverMod = if (sizeDp != null) Modifier.size(sizeDp.dp) else Modifier.fillMaxSize()
@@ -816,6 +834,63 @@ private fun QueueCoverPager(
     val latestOnSelect by rememberUpdatedState(stageCtx.onSelectQueueIndex)
     val latestOnDisplayed by rememberUpdatedState(stageCtx.onDisplayedPageChanged)
     val latestOnSettled by rememberUpdatedState(stageCtx.onSettledPageChanged)
+    val latestOnScrolling by rememberUpdatedState(stageCtx.onScrollingChanged)
+    val latestActiveTransition by rememberUpdatedState(activeTransition)
+    val latestConfiguredTransition by rememberUpdatedState(configuredTransition)
+    val latestMotionTokens by rememberUpdatedState(motionTokens)
+    var diagSkipSeq by remember { mutableIntStateOf(0) }
+
+    // Report pager scroll state so non-essential track loads wait until sliding completes.
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                latestOnScrolling(scrolling)
+            }
+    }
+
+    // Temporary 1-second frame duration & pageOffset sampler after each skip.
+    LaunchedEffect(diagSkipSeq, pagerState) {
+        val seq = diagSkipSeq
+        if (seq <= 0 || !com.example.core.debug.SonoraTransitionProbe.ENABLED) return@LaunchedEffect
+        val startNanos = android.os.SystemClock.elapsedRealtimeNanos()
+        var lastFrameNanos = 0L
+        var frames = 0
+        var jank16 = 0
+        var jank33 = 0
+        var maxFrameMs = 0.0
+        val endNanos = startNanos + com.example.core.debug.SonoraTransitionProbe.WINDOW_MS * 1_000_000L
+        try {
+            while (android.os.SystemClock.elapsedRealtimeNanos() <= endNanos) {
+                androidx.compose.runtime.withFrameNanos { frameNanos ->
+                    val dtMs = if (lastFrameNanos == 0L) 0.0 else (frameNanos - lastFrameNanos) / 1_000_000.0
+                    lastFrameNanos = frameNanos
+                    val tMs = (android.os.SystemClock.elapsedRealtimeNanos() - startNanos) / 1_000_000.0
+                    frames++
+                    if (dtMs > 16.7) jank16++
+                    if (dtMs > 33.3) jank33++
+                    if (dtMs > maxFrameMs) maxFrameMs = dtMs
+                    com.example.core.debug.SonoraTransitionProbe.logFrame(
+                        seq = seq,
+                        frameIndex = frames,
+                        dtMs = dtMs,
+                        tSinceSkipMs = tMs,
+                        currentPage = pagerState.currentPage,
+                        pageOffset = pagerState.currentPageOffsetFraction,
+                        isScrolling = pagerState.isScrollInProgress
+                    )
+                }
+            }
+        } finally {
+            com.example.core.debug.SonoraTransitionProbe.logSkipSummary(
+                seq = seq,
+                frames = frames,
+                jank16 = jank16,
+                jank33 = jank33,
+                maxFrameMs = maxFrameMs
+            )
+        }
+    }
 
     // Track whether the current scroll originated from a user drag.
     LaunchedEffect(pagerState) {
@@ -866,8 +941,25 @@ private fun QueueCoverPager(
         val needsMove = current != safeTarget || offsetFraction != 0f
         if (!needsMove) return@LaunchedEffect
 
+        val resolvedStyle = latestActiveTransition
+        val configuredStyle = latestConfiguredTransition
+        val mt = latestMotionTokens
+        val seq = com.example.core.debug.SonoraTransitionProbe.onSkipStart(
+            reason = if (queueChanged) "queue_changed" else if (userDragged) "user_drag_sync" else "track_change",
+            fromIndex = current,
+            toIndex = safeTarget,
+            configured = configuredStyle,
+            resolved = resolvedStyle,
+            appReduceMotion = mt.appReduceMotion,
+            systemReduceMotion = mt.systemReduceMotion,
+            effectiveReduceMotion = mt.reduceMotion
+        )
+        if (seq > 0) diagSkipSeq = seq
+        com.example.core.debug.SonoraTransitionProbe.onScrollEffectStart(seq, current, safeTarget, resolvedStyle)
+
         userDragged = false
         programmaticScrollActive = true
+        var completedNormally = false
         try {
             latestOnDisplayed(safeTarget)
             val isWrapJump = safeCount > 2 &&
@@ -876,7 +968,7 @@ private fun QueueCoverPager(
                 pagerState.scrollToPage(safeTarget)
                 latestOnSettled(safeTarget)
             } else {
-                val animSpec = when (activeTransition) {
+                val animSpec = when (resolvedStyle) {
                     TrackTransitionId.SLIDE, TrackTransitionId.RANDOM ->
                         tween<Float>(durationMillis = 380, easing = FastOutSlowInEasing)
                     TrackTransitionId.CARD_TOSS ->
@@ -902,6 +994,22 @@ private fun QueueCoverPager(
                 pagerState.animateScrollToPage(page = safeTarget, animationSpec = animSpec)
                 latestOnSettled(safeTarget)
             }
+            completedNormally = true
+            com.example.core.debug.SonoraTransitionProbe.onScrollEffectEnd(
+                seq = seq,
+                toIndex = safeTarget,
+                settledPage = pagerState.settledPage,
+                pageOffset = pagerState.currentPageOffsetFraction
+            )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            if (!completedNormally) {
+                com.example.core.debug.SonoraTransitionProbe.onScrollEffectCancel(
+                    seq = seq,
+                    toIndex = safeTarget,
+                    pageOffset = pagerState.currentPageOffsetFraction
+                )
+            }
+            throw ce
         } finally {
             programmaticScrollActive = false
         }
@@ -1094,6 +1202,9 @@ private fun ExpressiveDesign(
     cb: NowPlayingCallbacks,
     modifier: Modifier
 ) {
+    androidx.compose.runtime.SideEffect {
+        com.example.core.debug.SonoraTransitionProbe.recordRecomposition("ExpressiveDesign")
+    }
     val shapes = SonoraTheme.tokens.themeConfig.shapes
     val artShape: Shape = remember(shapes) {
         if (shapes.preset == ShapePresetId.RETRO_POP && shapes.nowPlayingArt == ShapeChoice.COOKIE) {

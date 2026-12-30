@@ -102,9 +102,57 @@ class SonoraViewModel @Inject constructor(
     val scanStatus: StateFlow<ScanStatus> = libraryRepo.scanStatus
 
     val playbackState: StateFlow<PlaybackUiState> = playerController.state
+    val positionMs: StateFlow<Long> = playerController.positionMs
+    val durationMs: StateFlow<Long> = playerController.durationMs
+
+    val hasCurrentTrack: StateFlow<Boolean> = playbackState
+        .map { it.currentItem != null }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val currentTrackId: StateFlow<Long?> = playbackState
+        .map { it.currentItem?.trackId }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val currentInstanceId: StateFlow<Long?> = playbackState
+        .map { it.currentItem?.instanceId }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val playbackError: StateFlow<String?> = playbackState
+        .map { it.playbackError }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val usbBitPerfectStatus: StateFlow<com.example.core.audio.UsbBitPerfectStatus?> = playbackState
+        .map { it.usbBitPerfectStatus }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val sleepTimerState: StateFlow<com.example.core.audio.playback.SleepTimerState> = playbackState
+        .map { it.sleepTimer }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.core.audio.playback.SleepTimerState())
 
     val albumArtAccent: StateFlow<Color?> = playerController.artworkAccent
     val artworkPalette: StateFlow<com.example.core.designsystem.SonoraArtworkPalette?> = playerController.artworkPalette
+
+    private val _settledInstanceId = MutableStateFlow<Long?>(null)
+    private val _settledAlbumArtAccent = MutableStateFlow<Color?>(null)
+    /**
+     * Root theme accent gated on the settled track so SonoraTheme's 35 color animations and
+     * static LocalSonoraTokens never recompose the entire app tree mid-slide.
+     */
+    val settledAlbumArtAccent: StateFlow<Color?> = _settledAlbumArtAccent.asStateFlow()
+
+    fun markTrackSettled(instanceId: Long?, accentOverride: Color? = null) {
+        _settledInstanceId.value = instanceId
+        val next = accentOverride ?: playerController.artworkAccent.value
+        if (_settledAlbumArtAccent.value != next) {
+            _settledAlbumArtAccent.value = next
+        }
+    }
 
     val artCacheMap: StateFlow<Map<Long, com.example.core.library.data.db.TrackArtCacheEntity>> =
         database.artCacheDao().observeAll()
@@ -292,6 +340,16 @@ class SonoraViewModel @Inject constructor(
         hub.ensureDefaultMoods()
         viewModelScope.launch(Dispatchers.IO) {
             libraryRepo.ensureMultiValueRelationsIndexed()
+        }
+        viewModelScope.launch {
+            playerController.artworkAccent.collect { accent ->
+                val curId = playerController.state.value.currentItem?.instanceId
+                if (curId == null || _settledInstanceId.value == curId) {
+                    if (_settledAlbumArtAccent.value != accent) {
+                        _settledAlbumArtAccent.value = accent
+                    }
+                }
+            }
         }
     }
 

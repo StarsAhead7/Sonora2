@@ -361,6 +361,11 @@ class SettingsRepository(private val context: Context) {
         } else {
             ThemeConfig(themeMode = themeMode, particlesEnabled = particles)
         }
+        com.example.core.debug.SonoraTransitionProbe.logStyleLoaded(
+            trackTransition = themeConfig.trackTransition,
+            appReduceMotion = themeConfig.reduceMotion,
+            source = "DataStore"
+        )
         val multiValue = MultiValueConfig.fromJson(prefs[Keys.MULTI_VALUE_JSON])
 
         SonoraSettings(

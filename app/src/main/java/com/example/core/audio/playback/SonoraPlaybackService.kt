@@ -642,12 +642,19 @@ class SonoraPlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun publishWidgetSnapshot() {
-        val item = player.currentMediaItem?.toQueueItemOrNull(player.currentMediaItemIndex)
+    private var widgetUpdateJob: Job? = null
+
+    private fun publishWidgetSnapshot(preParsedItem: QueueItem? = null) {
+        val item = preParsedItem ?: player.currentMediaItem?.toQueueItemOrNull(player.currentMediaItemIndex)
         SonoraPlaybackSnapshot.title = item?.title.orEmpty()
         SonoraPlaybackSnapshot.artist = item?.artist.orEmpty()
         SonoraPlaybackSnapshot.isPlaying = player.isPlaying
-        runCatching { SonoraWidgetProvider.updateAll(this) }
+        // AppWidgetManager IPC can stall the main thread (shared process with UI); dispatch on IO.
+        widgetUpdateJob?.cancel()
+        val appContext = applicationContext
+        widgetUpdateJob = serviceScope.launch(Dispatchers.IO) {
+            runCatching { SonoraWidgetProvider.updateAll(appContext) }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession =
@@ -676,6 +683,7 @@ class SonoraPlaybackService : MediaLibraryService() {
         sleepJob?.cancel()
         snapshotLoopJob?.cancel()
         queuePersistJob?.cancel()
+        widgetUpdateJob?.cancel()
         SonoraDspRuntime.transitionFilterAmount = 0f
         player.removeListener(playerListener)
         mediaSession.release()
@@ -687,23 +695,48 @@ class SonoraPlaybackService : MediaLibraryService() {
 
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val tStart = android.os.SystemClock.elapsedRealtimeNanos()
             if (expectingCrossfadeTransition) {
                 expectingCrossfadeTransition = false
             } else if (crossfadeJob?.isActive == true) {
                 // User manually switched track or playlist mid-crossfade: stop outgoing tail cleanly.
                 cancelActiveCrossfadeAndRestore()
             }
+            val tCommitStart = android.os.SystemClock.elapsedRealtimeNanos()
             commitActiveTrackPlayEvent()
-            activeTrackItem = mediaItem?.toQueueItemOrNull(player.currentMediaItemIndex)
+            val tCommitMs = (android.os.SystemClock.elapsedRealtimeNanos() - tCommitStart) / 1_000_000.0
+
+            val parsedItem = mediaItem?.toQueueItemOrNull(player.currentMediaItemIndex)
+            activeTrackItem = parsedItem
             activeTrackAccumulatedMs = 0L
             activeTrackPlayCounted = false
             activeTrackStartedAtMs = if (player.isPlaying) System.currentTimeMillis() else 0L
             if (sleepTimerState.waitingForTrackEnd && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                 cancelSleepTimerInternal(pausePlayer = true)
             }
-            refreshFavoriteForCurrentTrack()
-            persistSnapshotNow()
-            publishWidgetSnapshot()
+
+            val tFavStart = android.os.SystemClock.elapsedRealtimeNanos()
+            refreshFavoriteForCurrentTrack(parsedItem?.fingerprint)
+            val tFavMs = (android.os.SystemClock.elapsedRealtimeNanos() - tFavStart) / 1_000_000.0
+
+            val tPersistStart = android.os.SystemClock.elapsedRealtimeNanos()
+            persistSnapshotNow(parsedItem?.fingerprint)
+            val tPersistMs = (android.os.SystemClock.elapsedRealtimeNanos() - tPersistStart) / 1_000_000.0
+
+            val tWidgetStart = android.os.SystemClock.elapsedRealtimeNanos()
+            publishWidgetSnapshot(parsedItem)
+            val tWidgetMs = (android.os.SystemClock.elapsedRealtimeNanos() - tWidgetStart) / 1_000_000.0
+
+            val totalMs = (android.os.SystemClock.elapsedRealtimeNanos() - tStart) / 1_000_000.0
+            com.example.core.debug.SonoraTransitionProbe.logServiceTransition(
+                reason = reason,
+                trackTitle = parsedItem?.title.orEmpty(),
+                totalMs = totalMs,
+                commitPlayMs = tCommitMs,
+                refreshFavMs = tFavMs,
+                persistSnapMs = tPersistMs,
+                publishWidgetMs = tWidgetMs
+            )
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -794,12 +827,14 @@ class SonoraPlaybackService : MediaLibraryService() {
         mediaSession.setCustomLayout(buildCustomLayout())
     }
 
-    private fun refreshFavoriteForCurrentTrack() {
-        val fp = player.currentMediaItem?.mediaMetadata?.extras
+    private fun refreshFavoriteForCurrentTrack(preParsedFp: String? = null) {
+        val fp = preParsedFp ?: player.currentMediaItem?.mediaMetadata?.extras
             ?.getString(SonoraSessionCommands.EXTRA_FINGERPRINT).orEmpty()
         if (fp.isBlank()) {
-            currentFavorite = false
-            updateCustomLayout()
+            if (currentFavorite) {
+                currentFavorite = false
+                updateCustomLayout()
+            }
             return
         }
         serviceScope.launch {
@@ -882,7 +917,7 @@ class SonoraPlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun persistSnapshotNow() {
+    private fun persistSnapshotNow(preParsedFp: String? = null) {
         if (player.mediaItemCount == 0) return
         val currentIndex = player.currentMediaItemIndex.coerceAtLeast(0)
         val positionMs = player.currentPosition.coerceAtLeast(0L)
@@ -892,7 +927,7 @@ class SonoraPlaybackService : MediaLibraryService() {
             Player.REPEAT_MODE_ONE -> "one"
             else -> "off"
         }
-        val activeFp = player.currentMediaItem?.mediaMetadata?.extras
+        val activeFp = preParsedFp ?: player.currentMediaItem?.mediaMetadata?.extras
             ?.getString(SonoraSessionCommands.EXTRA_FINGERPRINT).orEmpty()
 
         serviceScope.launch(Dispatchers.IO) {

@@ -95,6 +95,12 @@ class SonoraPlayerController(
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
+    private val _durationMs = MutableStateFlow(0L)
+    val durationMs: StateFlow<Long> = _durationMs.asStateFlow()
+
     private val _artworkAccent = MutableStateFlow<Color?>(null)
     val artworkAccent: StateFlow<Color?> = _artworkAccent.asStateFlow()
 
@@ -209,6 +215,9 @@ class SonoraPlayerController(
             mc.seekTo(idx, 0L)
         }
         lastObservedIndex = idx
+        val curPos = mc.currentPosition.coerceAtLeast(0L)
+        _positionMs.value = curPos
+        _durationMs.value = dur
         _state.update {
             it.copy(
                 isConnected = true,
@@ -217,7 +226,7 @@ class SonoraPlayerController(
                 isPlaying = mc.isPlaying,
                 playWhenReady = mc.playWhenReady,
                 isBuffering = mc.playbackState == Player.STATE_BUFFERING,
-                positionMs = mc.currentPosition.coerceAtLeast(0L),
+                positionMs = if (trackChanged || it.queue != items) curPos else it.positionMs,
                 durationMs = dur,
                 shuffleMode = shuffle,
                 repeatMode = repeat,
@@ -361,7 +370,11 @@ class SonoraPlayerController(
                     }
 
                     lastObservedPosMs = pos
-                    _state.update { it.copy(positionMs = pos, durationMs = dur, repeatRemaining = repeatRemaining) }
+                    _positionMs.value = pos
+                    if (_durationMs.value != dur) _durationMs.value = dur
+                    if (_state.value.repeatRemaining != repeatRemaining || _state.value.durationMs != dur) {
+                        _state.update { it.copy(durationMs = dur, repeatRemaining = repeatRemaining) }
+                    }
                 }
                 delay(200L)
             }
@@ -582,10 +595,10 @@ class SonoraPlayerController(
 
     fun seekTo(positionMs: Long) {
         val mc = controller ?: return
-        val clamped = positionMs.coerceIn(0L, _state.value.durationMs.coerceAtLeast(0L))
+        val clamped = positionMs.coerceIn(0L, _durationMs.value.coerceAtLeast(0L))
         val args = Bundle().apply { putLong(SonoraSessionCommands.EXTRA_SEEK_POS_MS, clamped) }
         mc.sendCustomCommand(SonoraSessionCommands.CMD_FADE_SEEK, args)
-        _state.update { it.copy(positionMs = clamped) }
+        _positionMs.value = clamped
     }
 
     fun skipNext() {
@@ -707,14 +720,14 @@ class SonoraPlayerController(
         _state.update { it.copy(repeatNCount = repeatNCount, repeatRemaining = repeatRemaining) }
     }
 
-    fun setLoopPointA(positionMs: Long = _state.value.positionMs) {
+    fun setLoopPointA(positionMs: Long = _positionMs.value) {
         _state.update { st ->
             val end = st.loopEndMs?.takeIf { it > positionMs + 500L }
             st.copy(loopStartMs = positionMs.coerceAtLeast(0L), loopEndMs = end)
         }
     }
 
-    fun setLoopPointB(positionMs: Long = _state.value.positionMs) {
+    fun setLoopPointB(positionMs: Long = _positionMs.value) {
         _state.update { st ->
             val start = st.loopStartMs ?: 0L
             if (positionMs > start + 500L) st.copy(loopStartMs = start, loopEndMs = positionMs)
@@ -731,7 +744,7 @@ class SonoraPlayerController(
      */
     fun cycleAbLoopAtCurrentPosition(): String {
         val st = _state.value
-        val pos = st.positionMs.coerceAtLeast(0L)
+        val pos = _positionMs.value.coerceAtLeast(0L)
         return when {
             st.loopStartMs == null -> {
                 setLoopPointA(pos)
@@ -768,6 +781,8 @@ class SonoraPlayerController(
         if (allowed.isEmpty()) {
             mc.stop()
             mc.clearMediaItems()
+            _positionMs.value = 0L
+            _durationMs.value = 0L
             _state.update {
                 it.copy(
                     queue = emptyList(),

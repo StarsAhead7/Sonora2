@@ -77,11 +77,14 @@ class SonoraWidgetProvider : AppWidgetProvider() {
 
     companion object {
         fun updateAll(context: Context) {
+            val t0 = android.os.SystemClock.elapsedRealtimeNanos()
             val mgr = AppWidgetManager.getInstance(context)
             val ids = mgr.getAppWidgetIds(ComponentName(context, SonoraWidgetProvider::class.java))
             if (ids.isEmpty()) return
             val views = buildViews(context)
             ids.forEach { id -> mgr.updateAppWidget(id, views) }
+            val dtMs = (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
+            com.example.core.debug.SonoraTransitionProbe.logWidgetUpdate(dtMs, ids.size)
         }
 
         private fun buildViews(context: Context): RemoteViews {

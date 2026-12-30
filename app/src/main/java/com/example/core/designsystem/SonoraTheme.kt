@@ -247,7 +247,11 @@ fun SonoraTheme(
     val motionScheme = if (effectiveReduceMotion) MotionScheme.standard() else MotionScheme.expressive()
     val tokens = SonoraVisualTokens(
         spacing = SonoraSpacing(),
-        motion = SonoraMotion(reduceMotion = effectiveReduceMotion),
+        motion = SonoraMotion(
+            reduceMotion = effectiveReduceMotion,
+            appReduceMotion = themeConfig.reduceMotion,
+            systemReduceMotion = systemReduceMotion
+        ),
         themeConfig = themeConfig.copy(reduceMotion = effectiveReduceMotion),
         isDark = isDark,
         canBlur = canBlur,

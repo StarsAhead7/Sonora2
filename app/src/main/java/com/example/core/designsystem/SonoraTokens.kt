@@ -496,7 +496,9 @@ data class SonoraSpacing(
 
 @Immutable
 data class SonoraMotion(
-    val reduceMotion: Boolean = false
+    val reduceMotion: Boolean = false,
+    val appReduceMotion: Boolean = false,
+    val systemReduceMotion: Boolean = false
 ) {
     fun <T> expressiveSpring(
         dampingRatio: Float = Spring.DampingRatioMediumBouncy,

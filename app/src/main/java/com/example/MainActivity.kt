@@ -167,11 +167,12 @@ class MainActivity : ComponentActivity() {
             )
         )
         consumeIntentExtras(intent)
+        com.example.core.debug.SonoraTransitionProbe.logBuildType(applicationContext)
 
         setContent {
             val viewModel: SonoraViewModel = hiltViewModel()
             val settings by viewModel.settings.collectAsStateWithLifecycle()
-            val albumArtAccent by viewModel.albumArtAccent.collectAsStateWithLifecycle()
+            val albumArtAccent by viewModel.settledAlbumArtAccent.collectAsStateWithLifecycle()
             val discoveredFolders by viewModel.discoveredFolders.collectAsStateWithLifecycle()
             val isDiscoveringFolders by viewModel.isDiscoveringFolders.collectAsStateWithLifecycle()
             val scanStatus by viewModel.scanStatus.collectAsStateWithLifecycle()
@@ -300,11 +301,15 @@ fun SonoraAppShell(
     pendingShortcut: String? = null,
     shortcutCounter: Int = 0
 ) {
-    val context = LocalContext.current
+    androidx.compose.runtime.SideEffect {
+        com.example.core.debug.SonoraTransitionProbe.recordRecomposition("SonoraAppShell")
+    }
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val counts by viewModel.libraryCounts.collectAsStateWithLifecycle()
     val scanStatus by viewModel.scanStatus.collectAsStateWithLifecycle()
-    val playback by viewModel.playbackState.collectAsStateWithLifecycle()
+    val hasCurrentTrack by viewModel.hasCurrentTrack.collectAsStateWithLifecycle()
+    val currentTrackId by viewModel.currentTrackId.collectAsStateWithLifecycle()
+    val playbackError by viewModel.playbackError.collectAsStateWithLifecycle()
     val recentlyAdded by viewModel.recentlyAdded.collectAsStateWithLifecycle()
     val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
     val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
@@ -322,14 +327,9 @@ fun SonoraAppShell(
     val eqPresets by viewModel.hub.eqPresets.collectAsStateWithLifecycle()
     val dspConfig by viewModel.hub.dspConfig.collectAsStateWithLifecycle()
 
-    val allTags by viewModel.tags.collectAsStateWithLifecycle()
-    val allMoods by viewModel.moods.collectAsStateWithLifecycle()
-    val trackTags by viewModel.hub.trackTags.collectAsStateWithLifecycle()
-    val trackMoods by viewModel.hub.trackMoods.collectAsStateWithLifecycle()
     val personalStates by viewModel.hub.personalStates.collectAsStateWithLifecycle()
     val personalStatesByFp by viewModel.personalStatesByFp.collectAsStateWithLifecycle()
     val artistIndex by viewModel.artistIndex.collectAsStateWithLifecycle()
-    val artworkPalette by viewModel.artworkPalette.collectAsStateWithLifecycle()
     val artCacheMap by viewModel.artCacheMap.collectAsStateWithLifecycle()
     val artCacheProgress by viewModel.artCacheProgress.collectAsStateWithLifecycle()
     val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
@@ -339,9 +339,10 @@ fun SonoraAppShell(
     // Kick off background WebP artwork & Palette caching ONLY when active tracks are missing from cache.
     LaunchedEffect(allTracks.size) {
         if (allTracks.isNotEmpty() && artCacheMap.size < allTracks.size) {
+            val snap = viewModel.playbackState.value
             val priority = buildList {
-                playback.currentItem?.trackId?.let { if (it > 0L) add(it) }
-                playback.queue.take(15).forEach { if (it.trackId > 0L) add(it.trackId) }
+                snap.currentItem?.trackId?.let { if (it > 0L) add(it) }
+                snap.queue.take(15).forEach { if (it.trackId > 0L) add(it.trackId) }
                 allTracks.take(30).forEach { if (it.id > 0L) add(it.id) }
             }.distinct().toLongArray()
             viewModel.enqueueArtworkCache(priorityTrackIds = priority, replace = false)
@@ -463,73 +464,9 @@ fun SonoraAppShell(
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     var tagEditorSeedTracks by remember { mutableStateOf<List<TrackEntity>>(emptyList()) }
 
-    val currentItem = playback.currentItem
-    val currentTrackId = currentItem?.trackId
-    val currentFingerprint = currentItem?.fingerprint.orEmpty()
-    val currentTrackEntity = remember(allTracks, currentTrackId, currentFingerprint) {
-        allTracks.firstOrNull { it.id == currentTrackId }
-            ?: allTracks.firstOrNull { currentFingerprint.isNotBlank() && it.fingerprint == currentFingerprint }
-    }
-    val currentLyrics by remember(currentFingerprint) {
-        if (currentFingerprint.isBlank()) flowOf(null)
-        else viewModel.hub.observeLyrics(currentFingerprint)
-    }.collectAsStateWithLifecycle(initialValue = null)
-    var hasExternalOrEmbeddedLyrics by remember(currentTrackId, currentItem?.contentUri, currentItem?.filePath) {
-        mutableStateOf(false)
-    }
-    LaunchedEffect(
-        currentTrackId,
-        currentItem?.contentUri,
-        currentItem?.filePath,
-        settings.preferLrcOverEmbedded
-    ) {
-        val uri = currentItem?.contentUri.orEmpty()
-        val path = currentItem?.filePath.orEmpty()
-        if (uri.isBlank() && path.isBlank()) {
-            hasExternalOrEmbeddedLyrics = false
-            return@LaunchedEffect
-        }
-        hasExternalOrEmbeddedLyrics = withContext(Dispatchers.IO) {
-            runCatching {
-                val bundle = LyricsLoader.loadBundleForTrack(
-                    context = context,
-                    contentUriString = uri,
-                    filePath = path,
-                    title = currentItem?.title.orEmpty(),
-                    preferLrcOverEmbedded = settings.preferLrcOverEmbedded
-                )
-                bundle.synced != null || bundle.plain != null || bundle.preferred != null
-            }.getOrDefault(false)
-        }
-    }
-    val currentHasLyrics = currentLyrics?.lrcContent?.isNotBlank() == true || hasExternalOrEmbeddedLyrics
-    val trackStats by remember(currentFingerprint) {
-        viewModel.observeTrackStats(currentFingerprint)
-    }.collectAsStateWithLifecycle(initialValue = TrackPlayStatsSummary())
-    val trackPlayEvents by remember(currentFingerprint) {
-        viewModel.observeTrackPlayEvents(currentFingerprint)
-    }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val trackBookmarks by remember(currentFingerprint) {
-        viewModel.observeBookmarks(currentFingerprint)
-    }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val trackNotes by remember(currentFingerprint) {
-        viewModel.observeNotesForTrack(currentFingerprint)
-    }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val assignedTagIds = remember(trackTags, currentFingerprint) {
-        trackTags.filter { it.fingerprint == currentFingerprint }.mapTo(HashSet()) { it.tagId }
-    }
-    val assignedMoodIds = remember(trackMoods, currentFingerprint) {
-        trackMoods.filter { it.fingerprint == currentFingerprint }.mapTo(HashSet()) { it.moodId }
-    }
-    val currentRatingStars = remember(personalStates, currentFingerprint) {
-        val half = personalStates.firstOrNull { it.fingerprint == currentFingerprint }?.ratingHalfStars ?: 0
-        half / 2f
-    }
-
     val hazeState = rememberHazeState()
     val layerBackdrop = rememberLayerBackdrop()
     val sky = rememberSky()
-    val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var pendingPlaylistTracks by remember { mutableStateOf<List<TrackEntity>>(emptyList()) }
@@ -583,8 +520,8 @@ fun SonoraAppShell(
         }
     }
 
-    LaunchedEffect(playback.playbackError) {
-        playback.playbackError?.let { err ->
+    LaunchedEffect(playbackError) {
+        playbackError?.let { err ->
             snackbarHostState.showSnackbar(err, duration = SnackbarDuration.Short)
             viewModel.clearPlaybackError()
         }
@@ -600,7 +537,8 @@ fun SonoraAppShell(
                     isSearchOpen = true
                 }
                 "resume" -> {
-                    if (playback.currentItem != null && !playback.isPlaying) {
+                    val snap = viewModel.playbackState.value
+                    if (snap.currentItem != null && !snap.isPlaying) {
                         viewModel.togglePlayPause()
                     } else if (recentlyAdded.isNotEmpty()) {
                         viewModel.playFromList(recentlyAdded, 0)
@@ -702,28 +640,31 @@ fun SonoraAppShell(
             onSetMusicSourceMode = viewModel::setMusicSourceMode
         )
 
-        AppSubScreen.AUDIO_ENGINE -> AudioEngineScreen(
-            audioPreferences = settings.audioPreferences,
-            dspConfig = dspConfig,
-            presets = eqPresets,
-            capabilities = audioCaps,
-            onUpdateDsp = viewModel.hub::updateDspConfig,
-            onSavePreset = viewModel.hub::saveEqPreset,
-            onApplyPreset = viewModel.hub::applyEqPreset,
-            onDeletePreset = viewModel.hub::deleteEqPreset,
-            onImportAutoEq = viewModel.hub::importAutoEqText,
-            onSetGapless = viewModel::setGaplessEnabled,
-            onSetCrossfadeMs = viewModel::setCrossfadeMs,
-            onSetCrossfadeCurve = { curve -> viewModel.updateAudioPreferences { it.copy(crossfadeCurve = curve) } },
-            onSetReplayGainMode = viewModel::setReplayGainMode,
-            onSetResamplerQuality = { q -> viewModel.updateAudioPreferences { it.copy(resamplerQuality = q) } },
-            onSetUsbBitPerfect = viewModel::setUsbBitPerfect,
-            onSetPlaybackParams = viewModel::setPlaybackParams,
-            onResetAudio = viewModel::resetAudioPreferences,
-            onBack = { popSubScreen() },
-            usbBitPerfectStatus = playback.usbBitPerfectStatus,
-            onUpdateAudioPreferences = viewModel::updateAudioPreferences
-        )
+        AppSubScreen.AUDIO_ENGINE -> {
+            val usbBitPerfectStatus by viewModel.usbBitPerfectStatus.collectAsStateWithLifecycle()
+            AudioEngineScreen(
+                audioPreferences = settings.audioPreferences,
+                dspConfig = dspConfig,
+                presets = eqPresets,
+                capabilities = audioCaps,
+                onUpdateDsp = viewModel.hub::updateDspConfig,
+                onSavePreset = viewModel.hub::saveEqPreset,
+                onApplyPreset = viewModel.hub::applyEqPreset,
+                onDeletePreset = viewModel.hub::deleteEqPreset,
+                onImportAutoEq = viewModel.hub::importAutoEqText,
+                onSetGapless = viewModel::setGaplessEnabled,
+                onSetCrossfadeMs = viewModel::setCrossfadeMs,
+                onSetCrossfadeCurve = { curve -> viewModel.updateAudioPreferences { it.copy(crossfadeCurve = curve) } },
+                onSetReplayGainMode = viewModel::setReplayGainMode,
+                onSetResamplerQuality = { q -> viewModel.updateAudioPreferences { it.copy(resamplerQuality = q) } },
+                onSetUsbBitPerfect = viewModel::setUsbBitPerfect,
+                onSetPlaybackParams = viewModel::setPlaybackParams,
+                onResetAudio = viewModel::resetAudioPreferences,
+                onBack = { popSubScreen() },
+                usbBitPerfectStatus = usbBitPerfectStatus,
+                onUpdateAudioPreferences = viewModel::updateAudioPreferences
+            )
+        }
 
         AppSubScreen.TAG_EDITOR -> TagEditorAndHealthScreen(
             allTracks = allTracks,
@@ -754,22 +695,10 @@ fun SonoraAppShell(
             onBack = { popSubScreen() }
         )
 
-        AppSubScreen.LYRICS -> LyricsScreen(
-            title = currentItem?.title ?: context.getString(R.string.app_name),
-            artist = currentItem?.artist ?: "Unknown artist",
-            positionMs = playback.positionMs,
-            savedLyrics = currentLyrics,
-            onSaveLyrics = { lrc, trans, trlit, offset, rtl ->
-                if (currentFingerprint.isNotBlank()) {
-                    viewModel.hub.saveLyrics(currentFingerprint, lrc, trans, trlit, offset, rtl)
-                }
-            },
-            onSeekTo = viewModel::seekTo,
-            onBack = { popSubScreen() },
-            contentUri = currentItem?.contentUri.orEmpty(),
-            filePath = currentItem?.filePath.orEmpty(),
-            preferLrcOverEmbedded = settings.preferLrcOverEmbedded,
-            preferSyncedLyrics = settings.preferSyncedLyrics
+        AppSubScreen.LYRICS -> com.example.feature.player.LyricsScreenHost(
+            viewModel = viewModel,
+            settings = settings,
+            onBack = { popSubScreen() }
         )
 
         AppSubScreen.ABOUT -> AboutScreen(onBack = { popSubScreen() })
@@ -788,7 +717,7 @@ fun SonoraAppShell(
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val useRail = maxWidth >= 600.dp
                     val bottomBarInset = if (useRail) 12.dp else 92.dp
-                    val listBottomPad = if (playback.currentItem != null) {
+                    val listBottomPad = if (hasCurrentTrack) {
                         if (useRail) 104.dp else 184.dp
                     } else {
                         if (useRail) 24.dp else 108.dp
@@ -1164,7 +1093,7 @@ fun SonoraAppShell(
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .fillMaxWidth()
-                                        .padding(bottom = if (playback.currentItem != null) bottomBarInset + 84.dp else bottomBarInset + 8.dp)
+                                        .padding(bottom = if (hasCurrentTrack) bottomBarInset + 84.dp else bottomBarInset + 8.dp)
                                 )
 
                                 // Floating 64dp multi-select pill replacing the bottom bar with persistent enter/exit animation.
@@ -1176,94 +1105,24 @@ fun SonoraAppShell(
                         }
                     }
 
-                    // TRUE FULL-SCREEN Now Playing layer — sits ABOVE top bar, mini player, bottom bar, rail, and system bar insets.
-                    SonoraPlayerOverlay(
-                        playback = playback,
-                        particlesEnabled = settings.particlesEnabled,
+                    // TRUE FULL-SCREEN Now Playing layer — isolated host owns playback, position, and per-track flows.
+                    com.example.feature.player.SonoraPlayerOverlayHost(
+                        viewModel = viewModel,
+                        settings = settings,
+                        allTracks = allTracks,
                         bottomBarInsetDp = bottomBarInset,
                         expandRequestCounter = expandRequestCounter,
                         collapseRequestCounter = collapseRequestCounter,
-                        queueSortOption = settings.sortOptionFor(SortListKeys.QUEUE),
-                        onQueueSortChange = { opt -> viewModel.setSortForList(SortListKeys.QUEUE, opt) },
-                        onTogglePlayPause = viewModel::togglePlayPause,
-                        onSeekTo = viewModel::seekTo,
-                        onNext = viewModel::skipNext,
-                        onPrevious = viewModel::skipPrevious,
-                        onSelectQueueIndex = viewModel::skipToQueueIndex,
-                        onMoveQueueItem = viewModel::moveQueueItem,
-                        onRemoveQueueItem = handleRemoveQueueItem,
-                        onUndoQueue = viewModel::undoLastQueueChange,
-                        onCycleShuffle = viewModel::cycleShuffle,
-                        onCycleRepeat = viewModel::cycleRepeat,
-                        onToggleFavorite = viewModel::toggleCurrentFavorite,
-                        onAccentColor = viewModel::setAlbumArtAccent,
+                        snackbarHostState = snackbarHostState,
                         onOpenLyrics = { pushSubScreen(AppSubScreen.LYRICS) },
-                        onLocateFile = { item ->
-                            val path = item.filePath.ifBlank { item.title }
-                            scope.launch {
-                                snackbarHostState.showSnackbar(
-                                    message = "File: $path",
-                                    duration = SnackbarDuration.Long
-                                )
-                            }
-                        },
                         onOpenSleepTimer = { showSleepTimerSheet = true },
                         onOpenAudioEngine = { pushSubScreen(AppSubScreen.AUDIO_ENGINE) },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .zIndex(200f),
-                        onSetRepeatMode = viewModel::setRepeatMode,
-                        onSetRepeatNCount = viewModel::setRepeatNCount,
-                        onSetLoopA = viewModel::setLoopPointA,
-                        onSetLoopB = viewModel::setLoopPointB,
-                        onClearLoop = viewModel::clearAbLoop,
-                        trackStats = trackStats,
-                        trackPlayEvents = trackPlayEvents,
-                        trackRating = currentRatingStars,
-                        trackBookmarks = trackBookmarks,
-                        allTags = allTags,
-                        assignedTagIds = assignedTagIds,
-                        allMoods = allMoods,
-                        assignedMoodIds = assignedMoodIds,
-                        trackNotes = trackNotes,
-                        trackGenre = currentTrackEntity?.genre.orEmpty(),
-                        trackComposer = currentTrackEntity?.composer.orEmpty(),
-                        lyricSnippet = currentLyrics?.lrcContent?.lineSequence()
-                            ?.map { it.replace(Regex("\\[[^\\]]*]"), "").trim() }
-                            ?.firstOrNull { it.isNotBlank() },
-                        onSetRating = { stars -> viewModel.setTrackRating(currentFingerprint, stars) },
-                        onAddBookmark = { pos, note -> viewModel.addBookmark(currentFingerprint, pos, note) },
-                        onDeleteBookmark = viewModel::deleteBookmark,
-                        onToggleTag = { tagId ->
-                            viewModel.toggleTrackTag(currentFingerprint, tagId, tagId in assignedTagIds)
-                        },
-                        onCreateTag = { name -> viewModel.createTagAndAttach(currentFingerprint, name) },
-                        onToggleMood = { moodId ->
-                            viewModel.toggleTrackMood(currentFingerprint, moodId, moodId in assignedMoodIds)
-                        },
-                        onAddNote = { body, ts -> viewModel.addTrackNote(currentFingerprint, body, ts) },
-                        onDeleteNote = viewModel::deleteNote,
-                        onOpenBackup = {
-                            scope.launch {
-                                val json = viewModel.hub.buildBackupJson(settings.themeConfig)
-                                clipboard.setText(AnnotatedString(json))
-                                snackbarHostState.showSnackbar("Backup JSON copied to clipboard")
-                            }
-                        },
                         onOpenArtist = openArtistSmart,
                         onOpenAlbum = { album -> playlistStack = emptyList(); pushEntity(EntityPageTarget(EntityKind.ALBUM, album)) },
                         onOpenYear = { year -> playlistStack = emptyList(); pushEntity(EntityPageTarget(EntityKind.YEAR, year.toString())) },
                         onOpenGenre = openGenreSmart,
                         onOpenComposer = openComposerSmart,
                         onOpenMood = { mood -> playlistStack = emptyList(); pushEntity(EntityPageTarget(EntityKind.MOOD, mood)) },
-                        onSelectNowPlayingDesign = { d -> viewModel.updateThemeConfig { it.copy(nowPlayingDesign = d) } },
-                        hasLyrics = currentHasLyrics,
-                        artworkPalette = artworkPalette,
-                        onTransitionStateChanged = { provider, travelPx ->
-                            playerProgressProvider = provider
-                            playerTravelPx = travelPx
-                        },
-                        onCycleAbLoop = viewModel::cycleAbLoop,
                         onOpenFolder = { filePath ->
                             val folder = filePath.substringBeforeLast('/', missingDelimiterValue = "")
                             if (folder.isNotBlank()) {
@@ -1271,49 +1130,23 @@ fun SonoraAppShell(
                                 pushEntity(EntityPageTarget(EntityKind.FOLDER, folder))
                             }
                         },
-                        onPlayNextCurrent = { qi ->
-                            allTracks.firstOrNull { it.id == qi.trackId }?.let(handlePlayNext)
+                        onPlayNextTrack = handlePlayNext,
+                        onAddToQueueTrack = handleAddToQueue,
+                        onRemoveQueueItem = handleRemoveQueueItem,
+                        onPendingPlaylistTracks = { matched -> pendingPlaylistTracks = matched },
+                        onTransitionStateChanged = { provider, travelPx ->
+                            playerProgressProvider = provider
+                            playerTravelPx = travelPx
                         },
-                        onAddToQueueCurrent = { qi ->
-                            allTracks.firstOrNull { it.id == qi.trackId }?.let(handleAddToQueue)
-                        },
-                        onAddToPlaylistCurrent = { qi ->
-                            val track = allTracks.firstOrNull { it.id == qi.trackId }
-                                ?: allTracks.firstOrNull { it.fingerprint == qi.fingerprint }
-                            if (track != null) {
-                                pendingPlaylistTracks = listOf(track)
-                            } else {
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Couldn't find \"${qi.title}\" in library")
-                                }
-                            }
-                        },
-                        onAddToPlaylistQueueItems = { items ->
-                            val matched = items.mapNotNull { qi ->
-                                allTracks.firstOrNull { it.id == qi.trackId }
-                                    ?: allTracks.firstOrNull { it.fingerprint == qi.fingerprint }
-                            }.distinctBy { it.id }
-                            if (matched.isNotEmpty()) {
-                                pendingPlaylistTracks = matched
-                            } else {
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Couldn't find selected songs in library")
-                                }
-                            }
-                        },
-                        onDeleteCurrentTrack = { qi ->
-                            viewModel.removeQueueItem(playback.currentIndex)
-                            scope.launch {
-                                snackbarHostState.showSnackbar("Removed \"${qi.title}\" from queue")
-                            }
-                        }
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(200f)
                     )
 
                     // Realistic non-interactive top-left lightbulb glow drawn above all layers,
                     // fading gradually by ~20% of screen height and blinking off/on to the new song color after 1s.
-                    com.example.core.designsystem.SonoraCornerLightBulbOverlay(
-                        trackKey = playback.currentItem?.instanceId,
-                        accentColor = com.example.core.designsystem.SonoraTheme.tokens.accentSeedColor,
+                    com.example.feature.player.SonoraCornerLightBulbHost(
+                        viewModel = viewModel,
                         modifier = Modifier
                             .fillMaxSize()
                             .zIndex(280f)
@@ -1353,8 +1186,9 @@ fun SonoraAppShell(
     }
 
     if (showSleepTimerSheet) {
+        val sleepTimer by viewModel.sleepTimerState.collectAsStateWithLifecycle()
         SleepTimerSheet(
-            sleepTimer = playback.sleepTimer,
+            sleepTimer = sleepTimer,
             onStartTimer = { mins, finish ->
                 viewModel.startSleepTimer(mins, finish)
                 showSleepTimerSheet = false
