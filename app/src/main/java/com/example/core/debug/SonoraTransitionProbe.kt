@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicLong
  * Set [ENABLED] to false (or delete this file and its call sites) once profiling is complete.
  */
 object SonoraTransitionProbe {
-    const val ENABLED: Boolean = true
+    const val ENABLED: Boolean = false
     const val TAG: String = "SonoraTransitionDiag"
     const val WINDOW_MS: Long = 1_000L
 
